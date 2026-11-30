@@ -6,6 +6,8 @@ from app.api.v1.health import router as health_router
 from app.api.v1.roles import router as roles_router
 from app.api.v1.users import router as users_router
 from app.api.v1.audit import router as audit_router
+from app.api.v1.branches import router as branches_router, public_router as public_branches_router
+from app.api.v1.organizations import router as organizations_router
 
 api_v1_router = APIRouter(prefix="/v1")
 api_v1_router.include_router(health_router)
@@ -13,3 +15,6 @@ api_v1_router.include_router(auth_router)
 api_v1_router.include_router(roles_router)
 api_v1_router.include_router(users_router)
 api_v1_router.include_router(audit_router)
+api_v1_router.include_router(branches_router)
+api_v1_router.include_router(public_branches_router)
+api_v1_router.include_router(organizations_router)

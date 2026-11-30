@@ -4,6 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
+import { useBranch } from "@/lib/branch-context";
 import {
   LayoutDashboard,
   Calendar,
@@ -18,6 +19,8 @@ import {
   Settings,
   LogOut,
   Building2,
+  MapPin,
+  ChevronDown,
 } from "lucide-react";
 
 interface NavItem {
@@ -33,6 +36,12 @@ const NAV_ITEMS: NavItem[] = [
     name: "Overview",
     href: "/dashboard",
     icon: LayoutDashboard,
+  },
+  {
+    name: "Branches & Settings",
+    href: "/dashboard/branches",
+    icon: Building2,
+    permission: "settings.manage",
   },
   {
     name: "Appointments",
@@ -88,17 +97,12 @@ const NAV_ITEMS: NavItem[] = [
     icon: ShieldCheck,
     permission: "roles.manage",
   },
-  {
-    name: "Settings",
-    href: "/dashboard/settings",
-    icon: Settings,
-    permission: "settings.manage",
-  },
 ];
 
 export function DashboardSidebar() {
   const pathname = usePathname();
   const { user, logout, hasPermission, isOwner } = useAuth();
+  const { branches, activeBranch, setActiveBranchId, isLoadingBranches } = useBranch();
 
   if (!user) return null;
 
@@ -126,10 +130,10 @@ export function DashboardSidebar() {
       </div>
 
       {/* User Info Capsule */}
-      <div className="p-3 mx-3 my-3 rounded-xl bg-muted/60 border border-border/60">
+      <div className="p-3 mx-3 my-2.5 rounded-xl bg-muted/60 border border-border/60">
         <p className="text-xs font-semibold truncate text-foreground">{user.full_name}</p>
         <p className="text-[10px] text-muted-foreground truncate">{user.email}</p>
-        <div className="mt-2 flex items-center gap-1.5">
+        <div className="mt-1.5 flex items-center gap-1.5">
           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-primary/10 text-primary">
             {user.roles[0]?.role || "Staff"}
           </span>
@@ -137,6 +141,38 @@ export function DashboardSidebar() {
             {user.roles[0]?.branch_id ? "Branch Scoped" : "Org-Wide"}
           </span>
         </div>
+      </div>
+
+      {/* Active Branch Selector */}
+      <div className="px-3 pb-2">
+        <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-1 block mb-1">
+          Active Branch Context
+        </label>
+        {isLoadingBranches ? (
+          <div className="p-2 rounded-xl bg-muted text-[11px] text-muted-foreground animate-pulse">
+            Loading branches...
+          </div>
+        ) : branches.length === 0 ? (
+          <div className="p-2 rounded-xl bg-muted text-[11px] text-muted-foreground italic">
+            No branch assigned
+          </div>
+        ) : (
+          <div className="relative">
+            <select
+              value={activeBranch?.id || ""}
+              onChange={(e) => setActiveBranchId(e.target.value)}
+              className="w-full pl-7 pr-7 py-1.5 text-xs font-semibold rounded-xl border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary appearance-none cursor-pointer truncate"
+            >
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.city})
+                </option>
+              ))}
+            </select>
+            <MapPin className="w-3.5 h-3.5 absolute left-2 top-2 text-primary pointer-events-none" />
+            <ChevronDown className="w-3.5 h-3.5 absolute right-2 top-2 text-muted-foreground pointer-events-none" />
+          </div>
+        )}
       </div>
 
       {/* Navigation Links */}

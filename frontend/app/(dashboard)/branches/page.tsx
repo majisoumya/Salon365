@@ -1,0 +1,939 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useAuth } from "@/lib/auth-context";
+import { useBranch, Branch, BranchHoursItem, BranchClosureItem } from "@/lib/branch-context";
+import {
+  Building2,
+  Clock,
+  CalendarOff,
+  Sliders,
+  Copy,
+  Plus,
+  Save,
+  Trash2,
+  CheckCircle2,
+  AlertCircle,
+  MapPin,
+  Phone,
+  Globe,
+  RotateCcw,
+} from "lucide-react";
+
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
+
+export default function BranchesPage() {
+  const { token, isOwner, hasPermission } = useAuth();
+  const { branches, refreshBranches } = useBranch();
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"profile" | "hours" | "closures" | "settings" | "clone">("profile");
+
+  // Selected Branch Data
+  const selectedBranch = branches.find((b) => b.id === selectedBranchId) || branches[0] || null;
+
+  // Form states
+  const [profileForm, setProfileForm] = useState({
+    name: "",
+    address: "",
+    city: "",
+    phone: "",
+    whatsapp_phone_number_id: "",
+    timezone: "Asia/Kolkata",
+    is_active: true,
+  });
+
+  const [hoursForm, setHoursForm] = useState<BranchHoursItem[]>([]);
+  const [closures, setClosures] = useState<BranchClosureItem[]>([]);
+  const [newClosure, setNewClosure] = useState({
+    start_date: "",
+    end_date: "",
+    reason: "",
+  });
+
+  const [settingsForm, setSettingsForm] = useState({
+    "booking.slot_interval_min": 15,
+    "booking.min_notice_minutes": 60,
+    "booking.max_advance_days": 30,
+    "payment.advance_default_type": "percent",
+    "payment.advance_default_value": 20,
+    "cancellation.refund_window_hours": 4,
+    "whatsapp.business_hours_message": "",
+  });
+
+  const [cloneSourceId, setCloneSourceId] = useState<string>("");
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newBranchData, setNewBranchData] = useState({
+    name: "",
+    code: "",
+    address: "",
+    city: "",
+    phone: "",
+    whatsapp_phone_number_id: "",
+    timezone: "Asia/Kolkata",
+  });
+
+  const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Sync state when selected branch changes
+  useEffect(() => {
+    if (selectedBranch) {
+      setSelectedBranchId(selectedBranch.id);
+      setProfileForm({
+        name: selectedBranch.name,
+        address: selectedBranch.address,
+        city: selectedBranch.city,
+        phone: selectedBranch.phone,
+        whatsapp_phone_number_id: selectedBranch.whatsapp_phone_number_id || "",
+        timezone: selectedBranch.timezone,
+        is_active: selectedBranch.is_active,
+      });
+
+      // Initialize 7 weekdays
+      const mappedHours: BranchHoursItem[] = Array.from({ length: 7 }, (_, i) => {
+        const found = selectedBranch.hours?.find((h) => h.weekday === i);
+        return (
+          found || {
+            weekday: i,
+            open_time: i === 6 ? "10:00" : "09:00",
+            close_time: i === 6 ? "19:00" : "20:00",
+            is_closed: false,
+          }
+        );
+      });
+      setHoursForm(mappedHours);
+      setClosures(selectedBranch.closures || []);
+
+      // Fetch branch effective settings
+      if (token) {
+        fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/settings`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((res) => (res.ok ? res.json() : {}))
+          .then((data) => {
+            setSettingsForm((prev) => ({
+              ...prev,
+              ...data,
+            }));
+          })
+          .catch(() => {});
+      }
+    }
+  }, [selectedBranchId, branches.length, token]);
+
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBranch || !token) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(profileForm),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err?.error?.message || "Failed to update branch profile.");
+      }
+
+      await refreshBranches();
+      setStatusMessage({ type: "success", text: "Branch profile updated successfully!" });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleUpdateHours = async () => {
+    if (!selectedBranch || !token) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/hours`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ hours: hoursForm }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err?.error?.message || "Failed to update operating hours.");
+      }
+
+      await refreshBranches();
+      setStatusMessage({ type: "success", text: "7-day operating hours saved successfully!" });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleAddClosure = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBranch || !token) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/closures`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(newClosure),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err?.error?.message || "Failed to schedule closure.");
+      }
+
+      const created = await res.json();
+      setClosures((prev) => [...prev, created]);
+      setNewClosure({ start_date: "", end_date: "", reason: "" });
+      setStatusMessage({ type: "success", text: "Holiday / Closure added successfully!" });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteClosure = async (closureId: string) => {
+    if (!selectedBranch || !token) return;
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/closures/${closureId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (!res.ok) {
+        throw new Error("Failed to delete closure.");
+      }
+
+      setClosures((prev) => prev.filter((c) => c.id !== closureId));
+      setStatusMessage({ type: "success", text: "Holiday removed." });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    if (!selectedBranch || !token) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/settings`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ settings: settingsForm }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err?.error?.message || "Failed to save operational settings.");
+      }
+
+      setStatusMessage({ type: "success", text: "Operational business policies updated and persisted!" });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCloneSettings = async () => {
+    if (!selectedBranch || !cloneSourceId || !token) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/clone-settings`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ source_branch_id: cloneSourceId }),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err?.error?.message || "Failed to clone settings.");
+      }
+
+      await refreshBranches();
+      setStatusMessage({ type: "success", text: "Hours and operational policies cloned successfully!" });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCreateBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/branches`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(newBranchData),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err?.error?.message || "Failed to create branch.");
+      }
+
+      const created = await res.json();
+      await refreshBranches();
+      setSelectedBranchId(created.id);
+      setShowCreateModal(false);
+      setStatusMessage({ type: "success", text: `Branch '${created.name}' created with default 7-day hours!` });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-border">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight flex items-center gap-2">
+            <Building2 className="w-5 h-5 text-primary" />
+            Branch & Operations Management
+          </h2>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Manage multi-branch locations, 7-day operating hours, holiday closures, and booking policies.
+          </p>
+        </div>
+
+        {(isOwner || hasPermission("branches.manage")) && (
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-sm w-fit"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add New Branch</span>
+          </button>
+        )}
+      </div>
+
+      {statusMessage && (
+        <div
+          className={`p-3.5 rounded-xl text-xs font-medium flex items-center gap-2 ${
+            statusMessage.type === "success"
+              ? "bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800"
+              : "bg-rose-50 text-rose-800 border border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800"
+          }`}
+        >
+          {statusMessage.type === "success" ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          )}
+          <span>{statusMessage.text}</span>
+        </div>
+      )}
+
+      {/* Branch Selection Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {branches.map((b) => {
+          const isSelected = selectedBranch?.id === b.id;
+          return (
+            <div
+              key={b.id}
+              onClick={() => setSelectedBranchId(b.id)}
+              className={`p-4 rounded-2xl border text-xs cursor-pointer transition-all space-y-2.5 ${
+                isSelected
+                  ? "bg-primary/5 border-primary shadow-sm"
+                  : "bg-card hover:bg-muted/50 border-border"
+              }`}
+            >
+              <div className="flex items-start justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-foreground">{b.name}</h3>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted text-muted-foreground uppercase">
+                    Code: {b.code}
+                  </span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    b.is_active
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {b.is_active ? "Active" : "Inactive"}
+                </span>
+              </div>
+
+              <div className="space-y-1 text-muted-foreground text-[11px]">
+                <p className="flex items-center gap-1.5">
+                  <MapPin className="w-3 h-3 text-primary shrink-0" />
+                  <span className="truncate">{b.address}, {b.city}</span>
+                </p>
+                <p className="flex items-center gap-1.5">
+                  <Phone className="w-3 h-3 text-primary shrink-0" />
+                  <span>{b.phone}</span>
+                </p>
+                <p className="flex items-center gap-1.5">
+                  <Globe className="w-3 h-3 text-primary shrink-0" />
+                  <span>{b.timezone}</span>
+                </p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Selected Branch Detailed Operations Panel */}
+      {selectedBranch && (
+        <div className="bg-card rounded-2xl border border-border shadow-sm p-6 space-y-6">
+          {/* Tabs */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
+            {[
+              { id: "profile", label: "Location & Profile", icon: Building2 },
+              { id: "hours", label: "Opening Hours", icon: Clock },
+              { id: "closures", label: "Holidays & Closures", icon: CalendarOff },
+              { id: "settings", label: "Operational Policies", icon: Sliders },
+              { id: "clone", label: "Clone Settings", icon: Copy },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id as any)}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    isActive
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab 1: Profile & Location */}
+          {activeTab === "profile" && (
+            <form onSubmit={handleUpdateProfile} className="space-y-4 max-w-2xl">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Branch Name</label>
+                  <input
+                    type="text"
+                    value={profileForm.name}
+                    onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">City</label>
+                  <input
+                    type="text"
+                    value={profileForm.city}
+                    onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-xs font-medium text-foreground">Physical Address</label>
+                  <input
+                    type="text"
+                    value={profileForm.address}
+                    onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Phone Number</label>
+                  <input
+                    type="text"
+                    value={profileForm.phone}
+                    onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">WhatsApp Phone ID</label>
+                  <input
+                    type="text"
+                    value={profileForm.whatsapp_phone_number_id}
+                    onChange={(e) => setProfileForm({ ...profileForm, whatsapp_phone_number_id: e.target.value })}
+                    placeholder="e.g. Meta Cloud Phone ID"
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Timezone (IANA)</label>
+                  <input
+                    type="text"
+                    value={profileForm.timezone}
+                    onChange={(e) => setProfileForm({ ...profileForm, timezone: e.target.value })}
+                    required
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-5">
+                  <input
+                    type="checkbox"
+                    id="is_active"
+                    checked={profileForm.is_active}
+                    onChange={(e) => setProfileForm({ ...profileForm, is_active: e.target.checked })}
+                    className="w-4 h-4 rounded text-primary focus:ring-primary"
+                  />
+                  <label htmlFor="is_active" className="text-xs font-medium text-foreground">
+                    Branch Operational & Active
+                  </label>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-5 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save Profile Changes</span>
+              </button>
+            </form>
+          )}
+
+          {/* Tab 2: Weekly Operating Hours */}
+          {activeTab === "hours" && (
+            <div className="space-y-4 max-w-2xl">
+              <p className="text-xs text-muted-foreground">
+                Set opening and closing times for each weekday. Appointments will only be scheduled within these windows.
+              </p>
+
+              <div className="divide-y divide-border border border-border rounded-2xl overflow-hidden">
+                {hoursForm.map((h, idx) => (
+                  <div key={h.weekday} className="p-3.5 flex items-center justify-between gap-4 bg-card hover:bg-muted/30 text-xs">
+                    <span className="font-semibold w-28 text-foreground">{WEEKDAYS[h.weekday]}</span>
+
+                    <div className="flex items-center gap-3">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={h.is_closed}
+                          onChange={(e) => {
+                            const updated = [...hoursForm];
+                            updated[idx].is_closed = e.target.checked;
+                            setHoursForm(updated);
+                          }}
+                          className="rounded border-border text-primary focus:ring-primary w-3.5 h-3.5"
+                        />
+                        <span className="text-muted-foreground">Closed</span>
+                      </label>
+
+                      {!h.is_closed ? (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="time"
+                            value={h.open_time.slice(0, 5)}
+                            onChange={(e) => {
+                              const updated = [...hoursForm];
+                              updated[idx].open_time = e.target.value;
+                              setHoursForm(updated);
+                            }}
+                            className="px-2 py-1 rounded-lg border border-border bg-background text-xs"
+                          />
+                          <span className="text-muted-foreground">to</span>
+                          <input
+                            type="time"
+                            value={h.close_time.slice(0, 5)}
+                            onChange={(e) => {
+                              const updated = [...hoursForm];
+                              updated[idx].close_time = e.target.value;
+                              setHoursForm(updated);
+                            }}
+                            className="px-2 py-1 rounded-lg border border-border bg-background text-xs"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40">
+                          Closed All Day
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <button
+                onClick={handleUpdateHours}
+                disabled={isSubmitting}
+                className="px-5 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save Weekly Hours</span>
+              </button>
+            </div>
+          )}
+
+          {/* Tab 3: Holidays & Closures */}
+          {activeTab === "closures" && (
+            <div className="space-y-6 max-w-2xl">
+              {/* Form to add closure */}
+              <form onSubmit={handleAddClosure} className="p-4 rounded-2xl bg-muted/50 border border-border space-y-3">
+                <h4 className="text-xs font-bold text-foreground">Schedule Holiday or Maintenance Closure</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Start Date</label>
+                    <input
+                      type="date"
+                      value={newClosure.start_date}
+                      onChange={(e) => setNewClosure({ ...newClosure, start_date: e.target.value })}
+                      required
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-border bg-background"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">End Date</label>
+                    <input
+                      type="date"
+                      value={newClosure.end_date}
+                      onChange={(e) => setNewClosure({ ...newClosure, end_date: e.target.value })}
+                      required
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-border bg-background"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Reason</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Diwali Holiday"
+                      value={newClosure.reason}
+                      onChange={(e) => setNewClosure({ ...newClosure, reason: e.target.value })}
+                      required
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-border bg-background"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Closure</span>
+                </button>
+              </form>
+
+              {/* List of closures */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold text-foreground">Upcoming Scheduled Closures ({closures.length})</h4>
+                {closures.length === 0 ? (
+                  <p className="text-xs text-muted-foreground italic">No holidays or closures scheduled.</p>
+                ) : (
+                  <div className="divide-y divide-border border border-border rounded-xl overflow-hidden text-xs">
+                    {closures.map((c) => (
+                      <div key={c.id} className="p-3 flex items-center justify-between gap-3 bg-card">
+                        <div>
+                          <p className="font-semibold text-foreground">{c.reason}</p>
+                          <p className="text-muted-foreground text-[11px]">
+                            {c.start_date} to {c.end_date}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => handleDeleteClosure(c.id)}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-all"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 4: Operational Policies & Settings */}
+          {activeTab === "settings" && (
+            <div className="space-y-4 max-w-2xl">
+              <p className="text-xs text-muted-foreground">
+                Branch-specific operational policies override organization defaults.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Appointment Slot Interval (min)</label>
+                  <select
+                    value={settingsForm["booking.slot_interval_min"]}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, "booking.slot_interval_min": Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                  >
+                    <option value={15}>15 Minutes</option>
+                    <option value={30}>30 Minutes</option>
+                    <option value={60}>60 Minutes</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Minimum Notice for Booking (min)</label>
+                  <input
+                    type="number"
+                    value={settingsForm["booking.min_notice_minutes"]}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, "booking.min_notice_minutes": Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Maximum Advance Booking (days)</label>
+                  <input
+                    type="number"
+                    value={settingsForm["booking.max_advance_days"]}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, "booking.max_advance_days": Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Default Advance Deposit (%)</label>
+                  <input
+                    type="number"
+                    value={settingsForm["payment.advance_default_value"]}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, "payment.advance_default_value": Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-foreground">Cancellation Window for Refund (hours)</label>
+                  <input
+                    type="number"
+                    value={settingsForm["cancellation.refund_window_hours"]}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, "cancellation.refund_window_hours": Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-xs font-medium text-foreground">WhatsApp Closed Hours Auto-Greeting</label>
+                  <textarea
+                    rows={2}
+                    value={settingsForm["whatsapp.business_hours_message"]}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, "whatsapp.business_hours_message": e.target.value })
+                    }
+                    placeholder="Hello! Our branch is currently closed..."
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                  />
+                </div>
+              </div>
+
+              <button
+                onClick={handleSaveSettings}
+                disabled={isSubmitting}
+                className="px-5 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save Operational Policies</span>
+              </button>
+            </div>
+          )}
+
+          {/* Tab 5: Clone Settings */}
+          {activeTab === "clone" && (
+            <div className="space-y-4 max-w-xl">
+              <p className="text-xs text-muted-foreground">
+                Copy 7-day operating hours and operational policies directly from another branch.
+              </p>
+
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-foreground">Select Source Branch</label>
+                <select
+                  value={cloneSourceId}
+                  onChange={(e) => setCloneSourceId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-border bg-background"
+                >
+                  <option value="">-- Choose source branch --</option>
+                  {branches
+                    .filter((b) => b.id !== selectedBranch.id)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.city})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <button
+                onClick={handleCloneSettings}
+                disabled={!cloneSourceId || isSubmitting}
+                className="px-5 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Clone Hours & Policies</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modal to create new branch */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between pb-2 border-b border-border">
+              <h3 className="font-bold text-sm">Add New Salon Branch</h3>
+              <button
+                onClick={() => setShowCreateModal(false)}
+                className="text-muted-foreground hover:text-foreground text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateBranch} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-medium">Branch Name</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. South Extension Salon"
+                    value={newBranchData.name}
+                    onChange={(e) => setNewBranchData({ ...newBranchData, name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium">Code (Identifier)</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. DEL-01"
+                    value={newBranchData.code}
+                    onChange={(e) => setNewBranchData({ ...newBranchData, code: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background uppercase"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-medium">Address</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Street and building"
+                  value={newBranchData.address}
+                  onChange={(e) => setNewBranchData({ ...newBranchData, address: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-medium">City</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. New Delhi"
+                    value={newBranchData.city}
+                    onChange={(e) => setNewBranchData({ ...newBranchData, city: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium">Phone</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="+91 98765 43210"
+                    value={newBranchData.phone}
+                    onChange={(e) => setNewBranchData({ ...newBranchData, phone: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-medium">Timezone</label>
+                <input
+                  type="text"
+                  required
+                  value={newBranchData.timezone}
+                  onChange={(e) => setNewBranchData({ ...newBranchData, timezone: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 rounded-xl border border-border text-foreground hover:bg-muted"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-4 py-2 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90"
+                >
+                  Create Branch
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

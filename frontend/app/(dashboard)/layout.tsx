@@ -1,6 +1,7 @@
 "use client";
 
 import { AuthProvider, useAuth } from "@/lib/auth-context";
+import { BranchProvider } from "@/lib/branch-context";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
@@ -33,7 +34,7 @@ function ProtectedDashboardGuard({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-background">
-      {/* Sidebar with permission-aware items */}
+      {/* Sidebar with permission-aware items and branch switcher */}
       <DashboardSidebar />
 
       {/* Main Content Area */}
@@ -51,7 +52,9 @@ export default function DashboardLayout({
 }) {
   return (
     <AuthProvider>
-      <ProtectedDashboardGuard>{children}</ProtectedDashboardGuard>
+      <BranchProvider>
+        <ProtectedDashboardGuard>{children}</ProtectedDashboardGuard>
+      </BranchProvider>
     </AuthProvider>
   );
 }

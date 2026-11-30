@@ -30,4 +30,6 @@ class DashboardSummaryResponse(BaseModel):
   active_staff_count: int
   scheduled_closures_count: int
   audit_events_count: int
+  active_services_count: int = 0
+  categories_count: int = 0
   modules: List[ModuleStatusItem]

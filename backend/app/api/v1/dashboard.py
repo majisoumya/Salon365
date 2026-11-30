@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.audit import AuditLog
+from app.models.catalog import Service, ServiceCategory
 from app.models.identity import User, UserBranchRole
 from app.models.tenancy import Branch, BranchClosure, BranchHours, Organization
 from app.schemas.auth import UserSummary
@@ -38,7 +39,7 @@ MODULE_ROADMAP = [
     ModuleStatusItem(
         name="Service Catalogue & Pricing",
         path="/dashboard/services",
-        status="scheduled",
+        status="live",
         step="Step 9",
         description="Categories, service definitions, branch pricing, buffer times, and advance rules.",
     ),
@@ -145,6 +146,20 @@ async def get_dashboard_summary(
     )
     audit_count = (await db.execute(audit_count_stmt)).scalar() or 0
 
+    # Service & Category counts
+    cat_count_stmt = select(func.count(ServiceCategory.id)).where(
+        ServiceCategory.organization_id == current_user.organization_id,
+        ServiceCategory.is_active.is_(True),
+    )
+    categories_count = (await db.execute(cat_count_stmt)).scalar() or 0
+
+    srv_count_stmt = select(func.count(Service.id)).where(
+        Service.organization_id == current_user.organization_id,
+        Service.deleted_at.is_(None),
+        Service.is_active.is_(True),
+    )
+    active_services_count = (await db.execute(srv_count_stmt)).scalar() or 0
+
     # 4. Resolve Active Branch Context
     active_branch: Optional[Branch] = None
     if target_branch_uuid:
@@ -218,5 +233,7 @@ async def get_dashboard_summary(
         active_staff_count=total_staff,
         scheduled_closures_count=closures_count,
         audit_events_count=audit_count,
+        active_services_count=active_services_count,
+        categories_count=categories_count,
         modules=MODULE_ROADMAP,
     )

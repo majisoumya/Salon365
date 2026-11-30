@@ -9,6 +9,13 @@ from app.api.v1.audit import router as audit_router
 from app.api.v1.branches import router as branches_router, public_router as public_branches_router
 from app.api.v1.organizations import router as organizations_router
 from app.api.v1.dashboard import router as dashboard_router
+from app.api.v1.catalog import (
+    categories_router,
+    services_router,
+    branch_services_router,
+    service_prices_router,
+    public_catalog_router,
+)
 
 api_v1_router = APIRouter(prefix="/v1")
 api_v1_router.include_router(health_router)
@@ -20,3 +27,8 @@ api_v1_router.include_router(branches_router)
 api_v1_router.include_router(public_branches_router)
 api_v1_router.include_router(organizations_router)
 api_v1_router.include_router(dashboard_router)
+api_v1_router.include_router(categories_router)
+api_v1_router.include_router(services_router)
+api_v1_router.include_router(branch_services_router)
+api_v1_router.include_router(service_prices_router)
+api_v1_router.include_router(public_catalog_router)

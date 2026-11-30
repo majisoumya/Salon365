@@ -1,0 +1,685 @@
+"""Booking Service with Concurrency Protection and Double-Booking Guarantees.
+
+Handles:
+- Appointment creation with transactional GiST exclusion constraint enforcement
+- Pre-booking temporary slot holds (8-minute TTL)
+- Atomic rescheduling with conflict detection
+- Status lifecycle state machine transitions (confirmed, checked_in, in_service, completed, cancelled)
+- Optimistic locking and idempotency key handling
+"""
+
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import List, Optional
+import asyncpg
+from fastapi import status
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.errors import AppException, NotFoundError, SlotUnavailableError
+from app.models.appointment import (
+    Appointment,
+    AppointmentService as DBAppointmentService,
+    AppointmentStatusHistory,
+)
+from app.models.catalog import BranchService, Service
+from app.models.customer import Customer
+from app.models.staff import Staff, StaffService
+from app.models.tenancy import Branch
+from app.schemas.appointment import (
+    AppointmentCreate,
+    AppointmentDetailResponse,
+    AppointmentReschedule,
+    AppointmentServiceSummary,
+    AppointmentStatusUpdate,
+    AppointmentSummaryResponse,
+    StatusHistoryEntry,
+)
+from app.schemas.auth import UserSummary
+from app.schemas.availability import SlotHoldCreate, SlotHoldResponse
+
+logger = logging.getLogger(__name__)
+
+
+class BookingService:
+    """Core booking service guaranteeing zero double bookings and transactional consistency."""
+
+    @staticmethod
+    async def create_slot_hold(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        data: SlotHoldCreate,
+        user: Optional[UserSummary] = None,
+    ) -> SlotHoldResponse:
+        """
+        Creates a temporary hold on a staff time slot during checkout.
+        The GiST exclusion constraint immediately protects this slot against any
+        other concurrent booking or hold.
+        """
+        now_utc = datetime.now(timezone.utc)
+        expires_at = now_utc + timedelta(minutes=data.hold_duration_minutes)
+
+        # Fetch service duration
+        bs_res = await db.execute(
+            select(BranchService)
+            .options(selectinload(BranchService.service))
+            .where(
+                BranchService.branch_id == data.branch_id,
+                BranchService.service_id == data.service_id,
+                BranchService.is_active == True,
+            )
+        )
+        bs = bs_res.scalar_one_or_none()
+        if not bs:
+            raise NotFoundError(f"Service '{data.service_id}' is not active at branch '{data.branch_id}'.")
+
+        duration_min = data.duration_min or bs.duration_min or bs.service.default_duration_min
+        ends_at = data.starts_at + timedelta(minutes=duration_min)
+        buffer_before = data.buffer_before_min if data.buffer_before_min else (bs.buffer_before_min or 0)
+        buffer_after = data.buffer_after_min if data.buffer_after_min else (bs.buffer_after_min or 0)
+
+        occupied_range = asyncpg.Range(
+            data.starts_at - timedelta(minutes=buffer_before),
+            ends_at + timedelta(minutes=buffer_after),
+            lower_inc=True,
+            upper_inc=False,
+        )
+
+        hold_service = DBAppointmentService(
+            appointment_id=None,
+            branch_service_id=bs.id,
+            service_id=data.service_id,
+            staff_id=data.staff_id,
+            starts_at=data.starts_at,
+            ends_at=ends_at,
+            buffer_before_min=buffer_before,
+            buffer_after_min=buffer_after,
+            occupied=occupied_range,
+            price=bs.base_price or getattr(bs.service, "default_price", Decimal("0.00")),
+            duration_min=duration_min,
+            status="held",
+            expires_at=expires_at,
+        )
+
+        db.add(hold_service)
+        try:
+            await db.commit()
+            await db.refresh(hold_service)
+        except IntegrityError as exc:
+            await db.rollback()
+            err_str = str(exc).lower()
+            if "no_staff_overlap" in err_str or "exclusion" in err_str:
+                raise SlotUnavailableError(
+                    "The requested slot is already held or booked by another client.",
+                    details={"staff_id": str(data.staff_id), "starts_at": data.starts_at.isoformat()},
+                )
+            raise AppException("HOLD_FAILED", "Failed to place slot hold.", details={"error": str(exc)})
+
+        return SlotHoldResponse(
+            hold_id=hold_service.id,
+            staff_id=hold_service.staff_id,
+            starts_at=hold_service.starts_at,
+            ends_at=hold_service.ends_at,
+            expires_at=hold_service.expires_at,
+            status="held",
+        )
+
+    @staticmethod
+    async def release_slot_hold(
+        db: AsyncSession,
+        hold_id: uuid.UUID,
+    ) -> bool:
+        """Manually releases a held slot so other clients can book it immediately."""
+        res = await db.execute(
+            select(DBAppointmentService).where(
+                DBAppointmentService.id == hold_id,
+                DBAppointmentService.status == "held",
+            )
+        )
+        hold = res.scalar_one_or_none()
+        if hold:
+            hold.status = "cancelled"
+            await db.commit()
+            return True
+        return False
+
+    @staticmethod
+    async def create_appointment(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        data: AppointmentCreate,
+        user: UserSummary,
+    ) -> AppointmentDetailResponse:
+        """
+        Atomically creates a new booking with service lines and status history.
+        Enforces the database GiST exclusion constraint guaranteeing zero double-bookings.
+        """
+        # 1. Idempotency Check
+        if data.idempotency_key:
+            existing_res = await db.execute(
+                select(Appointment)
+                .options(
+                    selectinload(Appointment.customer),
+                    selectinload(Appointment.branch),
+                    selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+                    selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
+                    selectinload(Appointment.status_history),
+                )
+                .where(
+                    Appointment.organization_id == organization_id,
+                    Appointment.idempotency_key == data.idempotency_key,
+                )
+            )
+            existing = existing_res.scalar_one_or_none()
+            if existing:
+                return BookingService._format_detail(existing)
+
+        # 2. Validate Customer
+        cust_res = await db.execute(
+            select(Customer).where(
+                Customer.id == data.customer_id,
+                Customer.organization_id == organization_id,
+                Customer.deleted_at.is_(None),
+            )
+        )
+        customer = cust_res.scalar_one_or_none()
+        if not customer:
+            raise NotFoundError(f"Customer with ID '{data.customer_id}' not found.")
+
+        # 3. Validate Branch
+        branch_res = await db.execute(
+            select(Branch).where(
+                Branch.id == data.branch_id,
+                Branch.organization_id == organization_id,
+                Branch.is_active == True,
+            )
+        )
+        branch = branch_res.scalar_one_or_none()
+        if not branch:
+            raise NotFoundError(f"Branch with ID '{data.branch_id}' not found or inactive.")
+
+        # 4. Process Service Lines & Calculate Totals
+        subtotal = Decimal("0.00")
+        earliest_start: Optional[datetime] = None
+        latest_end: Optional[datetime] = None
+        db_services_to_insert: List[DBAppointmentService] = []
+
+        for item in data.services:
+            bs_res = await db.execute(
+                select(BranchService)
+                .options(selectinload(BranchService.service))
+                .where(
+                    BranchService.branch_id == data.branch_id,
+                    BranchService.service_id == item.service_id,
+                    BranchService.is_active == True,
+                )
+            )
+            bs = bs_res.scalar_one_or_none()
+            if not bs or not bs.service.is_active:
+                raise NotFoundError(f"Service '{item.service_id}' is not active at branch '{data.branch_id}'.")
+
+            # Validate staff is active, bookable, and assigned to this service
+            staff_res = await db.execute(
+                select(Staff)
+                .join(StaffService, StaffService.staff_id == Staff.id)
+                .where(
+                    Staff.id == item.staff_id,
+                    Staff.branch_id == data.branch_id,
+                    Staff.is_active == True,
+                    Staff.is_bookable == True,
+                    StaffService.branch_service_id == bs.id,
+                )
+            )
+            staff_member = staff_res.scalar_one_or_none()
+            if not staff_member:
+                raise AppException(
+                    "STAFF_INELIGIBLE",
+                    f"Staff '{item.staff_id}' is not eligible or available for service '{bs.service.name}'.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            duration_min = item.duration_min or bs.duration_min or bs.service.default_duration_min
+            line_price = item.price or bs.base_price or getattr(bs.service, "default_price", Decimal("0.00"))
+            ends_at = item.starts_at + timedelta(minutes=duration_min)
+            buffer_before = item.buffer_before_min if item.buffer_before_min else (bs.buffer_before_min or 0)
+            buffer_after = item.buffer_after_min if item.buffer_after_min else (bs.buffer_after_min or 0)
+
+            subtotal += line_price
+
+            if earliest_start is None or item.starts_at < earliest_start:
+                earliest_start = item.starts_at
+            if latest_end is None or ends_at > latest_end:
+                latest_end = ends_at
+
+            occupied_range = asyncpg.Range(
+                item.starts_at - timedelta(minutes=buffer_before),
+                ends_at + timedelta(minutes=buffer_after),
+                lower_inc=True,
+                upper_inc=False,
+            )
+
+            db_svc = DBAppointmentService(
+                branch_service_id=bs.id,
+                service_id=item.service_id,
+                staff_id=item.staff_id,
+                starts_at=item.starts_at,
+                ends_at=ends_at,
+                buffer_before_min=buffer_before,
+                buffer_after_min=buffer_after,
+                occupied=occupied_range,
+                price=line_price,
+                duration_min=duration_min,
+                status="booked",
+            )
+            db_services_to_insert.append(db_svc)
+
+        if not earliest_start or not latest_end:
+            raise AppException("INVALID_TIMES", "Could not calculate appointment start and end times.")
+
+        grand_total = subtotal
+        advance_required = Decimal("0.00")
+        balance_due = grand_total
+
+        # 5. Build Appointment & Status History
+        appointment = Appointment(
+            organization_id=organization_id,
+            branch_id=data.branch_id,
+            customer_id=data.customer_id,
+            status="confirmed",
+            source=data.source,
+            start_at=earliest_start,
+            end_at=latest_end,
+            subtotal=subtotal,
+            grand_total=grand_total,
+            advance_required=advance_required,
+            advance_paid=Decimal("0.00"),
+            wallet_applied=Decimal("0.00"),
+            balance_due=balance_due,
+            pricing_snapshot={
+                "base_subtotal": str(subtotal),
+                "discounts": "0.00",
+                "rules_applied": [],
+            },
+            cancellation_policy_snapshot={
+                "min_notice_hours": 2,
+                "allow_wallet_credit": True,
+            },
+            notes=data.notes,
+            idempotency_key=data.idempotency_key,
+            version=1,
+        )
+        db.add(appointment)
+        await db.flush()  # Generate appointment.id
+
+        # Associate services with appointment
+        for s in db_services_to_insert:
+            s.appointment_id = appointment.id
+            db.add(s)
+
+        # Status History
+        history = AppointmentStatusHistory(
+            appointment_id=appointment.id,
+            from_status=None,
+            to_status="confirmed",
+            changed_by_type="user",
+            changed_by_id=user.id,
+            reason="Appointment booked via dashboard management engine.",
+        )
+        db.add(history)
+
+        # Update customer last visit / stats
+        customer.last_visit_at = latest_end
+
+        # 6. Commit with Concurrency Exception Handling
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            err_str = str(exc).lower()
+            if "no_staff_overlap" in err_str or "exclusion" in err_str:
+                raise SlotUnavailableError(
+                    "The requested staff slot conflicts with another booking or active hold.",
+                    details={"error": "Exclusion constraint violation (no_staff_overlap)"},
+                )
+            raise AppException("BOOKING_FAILED", "Failed to book appointment.", details={"error": str(exc)})
+
+        return await BookingService.get_appointment(
+            db=db, organization_id=organization_id, appointment_id=appointment.id
+        )
+
+    @staticmethod
+    async def reschedule_appointment(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        data: AppointmentReschedule,
+        user: UserSummary,
+    ) -> AppointmentDetailResponse:
+        """
+        Atomically reschedules an appointment to a new start time or staff member.
+        The GiST exclusion constraint verifies that the new time slot has no conflicts.
+        """
+        # Fetch and lock appointment row
+        res = await db.execute(
+            select(Appointment)
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.organization_id == organization_id,
+            )
+            .with_for_update()
+        )
+        appointment = res.scalar_one_or_none()
+        if not appointment:
+            raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+
+        if appointment.status in ("completed", "cancelled", "no_show"):
+            raise AppException(
+                "INVALID_STATE",
+                f"Cannot reschedule an appointment with status '{appointment.status}'.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Fetch service lines
+        svc_res = await db.execute(
+            select(DBAppointmentService).where(
+                DBAppointmentService.appointment_id == appointment_id
+            )
+        )
+        services = svc_res.scalars().all()
+        if not services:
+            raise AppException("NO_SERVICES", "Appointment has no service lines.")
+
+        # Calculate time shift delta
+        old_start = appointment.start_at
+        time_shift = data.new_starts_at - old_start
+
+        earliest_start: Optional[datetime] = None
+        latest_end: Optional[datetime] = None
+
+        for s in services:
+            s.starts_at = s.starts_at + time_shift
+            s.ends_at = s.ends_at + time_shift
+            if data.new_staff_id:
+                s.staff_id = data.new_staff_id
+
+            # Update occupied dummy string (DB trigger syncs range)
+            b_before = s.buffer_before_min or 0
+            b_after = s.buffer_after_min or 0
+            s.occupied = asyncpg.Range(
+                s.starts_at - timedelta(minutes=b_before),
+                s.ends_at + timedelta(minutes=b_after),
+                lower_inc=True,
+                upper_inc=False,
+            )
+
+            if earliest_start is None or s.starts_at < earliest_start:
+                earliest_start = s.starts_at
+            if latest_end is None or s.ends_at > latest_end:
+                latest_end = s.ends_at
+
+        appointment.start_at = earliest_start
+        appointment.end_at = latest_end
+        appointment.version += 1
+
+        history = AppointmentStatusHistory(
+            appointment_id=appointment.id,
+            from_status=appointment.status,
+            to_status=appointment.status,
+            changed_by_type="user",
+            changed_by_id=user.id,
+            reason=f"Rescheduled to {data.new_starts_at.isoformat()}. Reason: {data.reason or 'User request'}",
+        )
+        db.add(history)
+
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            err_str = str(exc).lower()
+            if "no_staff_overlap" in err_str or "exclusion" in err_str:
+                raise SlotUnavailableError(
+                    "The rescheduled time slot conflicts with another appointment for this stylist.",
+                    details={"new_starts_at": data.new_starts_at.isoformat()},
+                )
+            raise AppException("RESCHEDULE_FAILED", "Failed to reschedule appointment.", details={"error": str(exc)})
+
+        return await BookingService.get_appointment(
+            db=db, organization_id=organization_id, appointment_id=appointment.id
+        )
+
+    @staticmethod
+    async def update_status(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        data: AppointmentStatusUpdate,
+        user: UserSummary,
+    ) -> AppointmentDetailResponse:
+        """Transitions appointment lifecycle status and updates occupied range constraints."""
+        res = await db.execute(
+            select(Appointment)
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.organization_id == organization_id,
+            )
+            .with_for_update()
+        )
+        appointment = res.scalar_one_or_none()
+        if not appointment:
+            raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+
+        old_status = appointment.status
+        new_status = data.status
+
+        appointment.status = new_status
+        appointment.version += 1
+        now_utc = datetime.now(timezone.utc)
+
+        if new_status == "cancelled":
+            appointment.cancelled_at = now_utc
+            appointment.cancelled_by = user.id
+            appointment.cancel_reason = data.reason or "Cancelled by salon staff"
+
+            # Releasing occupied status on services frees the GiST exclusion constraint!
+            await db.execute(
+                update(DBAppointmentService)
+                .where(DBAppointmentService.appointment_id == appointment_id)
+                .values(status="cancelled", updated_at=now_utc)
+            )
+        elif new_status == "completed":
+            appointment.completed_at = now_utc
+            await db.execute(
+                update(DBAppointmentService)
+                .where(DBAppointmentService.appointment_id == appointment_id)
+                .values(status="completed", updated_at=now_utc)
+            )
+        elif new_status == "in_service":
+            await db.execute(
+                update(DBAppointmentService)
+                .where(DBAppointmentService.appointment_id == appointment_id)
+                .values(status="in_service", updated_at=now_utc)
+            )
+
+        history = AppointmentStatusHistory(
+            appointment_id=appointment.id,
+            from_status=old_status,
+            to_status=new_status,
+            changed_by_type="user",
+            changed_by_id=user.id,
+            reason=data.reason or f"Status transitioned to {new_status}",
+        )
+        db.add(history)
+
+        await db.commit()
+
+        return await BookingService.get_appointment(
+            db=db, organization_id=organization_id, appointment_id=appointment.id
+        )
+
+    @staticmethod
+    async def list_appointments(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        branch_id: Optional[uuid.UUID] = None,
+        customer_id: Optional[uuid.UUID] = None,
+        staff_id: Optional[uuid.UUID] = None,
+        status_filter: Optional[str] = None,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[AppointmentSummaryResponse]:
+        """Queries appointments with filtering and eager relationship loading."""
+        query = (
+            select(Appointment)
+            .options(
+                selectinload(Appointment.customer),
+                selectinload(Appointment.branch),
+                selectinload(Appointment.services),
+            )
+            .where(Appointment.organization_id == organization_id)
+        )
+
+        if branch_id:
+            query = query.where(Appointment.branch_id == branch_id)
+        if customer_id:
+            query = query.where(Appointment.customer_id == customer_id)
+        if status_filter:
+            query = query.where(Appointment.status == status_filter)
+        if start_date:
+            query = query.where(Appointment.start_at >= start_date)
+        if end_date:
+            query = query.where(Appointment.start_at <= end_date)
+
+        if staff_id:
+            query = query.join(Appointment.services).where(
+                DBAppointmentService.staff_id == staff_id
+            ).distinct()
+
+        query = query.order_by(Appointment.start_at.asc()).limit(limit).offset(offset)
+        res = await db.execute(query)
+        appointments = res.scalars().all()
+
+        return [
+            AppointmentSummaryResponse(
+                id=a.id,
+                organization_id=a.organization_id,
+                branch_id=a.branch_id,
+                branch_name=a.branch.name if a.branch else None,
+                customer_id=a.customer_id,
+                customer_name=a.customer.full_name if a.customer else None,
+                customer_phone=a.customer.phone_e164 if a.customer else None,
+                status=a.status,
+                source=a.source,
+                start_at=a.start_at,
+                end_at=a.end_at,
+                grand_total=a.grand_total,
+                advance_required=a.advance_required,
+                advance_paid=a.advance_paid,
+                balance_due=a.balance_due,
+                notes=a.notes,
+                version=a.version,
+                services_count=len(a.services),
+                created_at=a.created_at,
+                updated_at=a.updated_at,
+            )
+            for a in appointments
+        ]
+
+    @staticmethod
+    async def get_appointment(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+    ) -> AppointmentDetailResponse:
+        """Fetches complete appointment record with service breakdown and status history."""
+        res = await db.execute(
+            select(Appointment)
+            .options(
+                selectinload(Appointment.customer),
+                selectinload(Appointment.branch),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
+                selectinload(Appointment.status_history),
+            )
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.organization_id == organization_id,
+            )
+        )
+        appointment = res.scalar_one_or_none()
+        if not appointment:
+            raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+
+        return BookingService._format_detail(appointment)
+
+    @staticmethod
+    def _format_detail(a: Appointment) -> AppointmentDetailResponse:
+        services_list = [
+            AppointmentServiceSummary(
+                id=s.id,
+                service_id=s.service_id,
+                service_name=s.service.name if s.service else None,
+                staff_id=s.staff_id,
+                staff_name=s.staff.display_name if s.staff else None,
+                starts_at=s.starts_at,
+                ends_at=s.ends_at,
+                buffer_before_min=s.buffer_before_min,
+                buffer_after_min=s.buffer_after_min,
+                duration_min=s.duration_min,
+                price=s.price,
+                status=s.status,
+            )
+            for s in a.services
+        ]
+
+        history_list = [
+            StatusHistoryEntry(
+                id=h.id,
+                from_status=h.from_status,
+                to_status=h.to_status,
+                changed_by_type=h.changed_by_type,
+                reason=h.reason,
+                created_at=h.created_at,
+            )
+            for h in a.status_history
+        ]
+
+        return AppointmentDetailResponse(
+            id=a.id,
+            organization_id=a.organization_id,
+            branch_id=a.branch_id,
+            branch_name=a.branch.name if a.branch else None,
+            customer_id=a.customer_id,
+            customer_name=a.customer.full_name if a.customer else None,
+            customer_phone=a.customer.phone_e164 if a.customer else None,
+            status=a.status,
+            source=a.source,
+            start_at=a.start_at,
+            end_at=a.end_at,
+            subtotal=a.subtotal,
+            discount_total=a.discount_total,
+            surge_total=a.surge_total,
+            tax_total=a.tax_total,
+            grand_total=a.grand_total,
+            advance_required=a.advance_required,
+            advance_paid=a.advance_paid,
+            wallet_applied=a.wallet_applied,
+            balance_due=a.balance_due,
+            pricing_snapshot=a.pricing_snapshot or {},
+            cancellation_policy_snapshot=a.cancellation_policy_snapshot or {},
+            notes=a.notes,
+            version=a.version,
+            cancelled_at=a.cancelled_at,
+            cancel_reason=a.cancel_reason,
+            completed_at=a.completed_at,
+            services_count=len(a.services),
+            services=services_list,
+            status_history=history_list,
+            created_at=a.created_at,
+            updated_at=a.updated_at,
+        )

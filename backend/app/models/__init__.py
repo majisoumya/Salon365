@@ -8,6 +8,7 @@ from app.models.audit import AuditLog, IdempotencyKey
 from app.models.catalog import ServiceCategory, Service, BranchService, ServicePrice
 from app.models.staff import Staff, StaffSchedule, StaffLeave, StaffService
 from app.models.customer import Customer, CustomerPreference, CustomerNote
+from app.models.appointment import Appointment, AppointmentService, AppointmentStatusHistory
 
 __all__ = [
     "Base",
@@ -35,4 +36,7 @@ __all__ = [
     "Customer",
     "CustomerPreference",
     "CustomerNote",
+    "Appointment",
+    "AppointmentService",
+    "AppointmentStatusHistory",
 ]

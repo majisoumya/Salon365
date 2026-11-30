@@ -7,6 +7,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Date,
+    DateTime,
     ForeignKey,
     Index,
     String,
@@ -43,8 +44,8 @@ class Customer(Base, TimestampMixin, SoftDeleteMixin):
     )
     referral_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     marketing_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    marketing_opt_in_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
-    marketing_opt_out_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    marketing_opt_in_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    marketing_opt_out_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     preferred_language: Mapped[str] = mapped_column(String(10), default="en", nullable=False)
     preferred_branch_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -57,8 +58,8 @@ class Customer(Base, TimestampMixin, SoftDeleteMixin):
         ForeignKey("staff.id", ondelete="SET NULL"),
         nullable=True,
     )
-    first_visit_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
-    last_visit_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    first_visit_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_visit_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index("idx_customers_org_phone_active", "organization_id", "phone_e164"),

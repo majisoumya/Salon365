@@ -12,10 +12,11 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Optional, Set
+from zoneinfo import ZoneInfo
 import asyncpg
 from fastapi import status
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -28,8 +29,8 @@ from app.models.appointment import (
 )
 from app.models.catalog import BranchService, Service
 from app.models.customer import Customer
-from app.models.staff import Staff, StaffService
-from app.models.tenancy import Branch
+from app.models.staff import Staff, StaffLeave, StaffSchedule, StaffService
+from app.models.tenancy import Branch, BranchClosure, BranchHours
 from app.schemas.appointment import (
     AppointmentCreate,
     AppointmentDetailResponse,
@@ -47,6 +48,137 @@ logger = logging.getLogger(__name__)
 
 class BookingService:
     """Core booking service guaranteeing zero double bookings and transactional consistency."""
+
+    VALID_STATUS_TRANSITIONS: dict = {
+        "pending_payment": {"confirmed", "cancelled", "expired"},
+        "confirmed": {"checked_in", "cancelled", "no_show"},
+        "checked_in": {"in_service", "cancelled"},
+        "in_service": {"completed", "cancelled"},
+        "completed": set(),  # Terminal state
+        "cancelled": set(),  # Terminal state
+        "no_show": set(),    # Terminal state
+        "expired": set(),    # Terminal state
+    }
+
+    @staticmethod
+    async def _validate_availability_rules(
+        db: AsyncSession,
+        branch: Branch,
+        staff: Staff,
+        starts_at: datetime,
+        ends_at: datetime,
+    ) -> None:
+        """
+        Validates appointment against salon hours, branch closures, staff leave,
+        and staff working schedules. Ensures manual bookings obey the same availability
+        rules as customer bookings.
+        """
+        try:
+            tz = ZoneInfo(branch.timezone or "Asia/Kolkata")
+        except Exception:
+            tz = ZoneInfo("Asia/Kolkata")
+
+        local_start = starts_at.astimezone(tz)
+        local_end = ends_at.astimezone(tz)
+        target_date = local_start.date()
+
+        # 1. Branch Closures
+        closure_res = await db.execute(
+            select(BranchClosure).where(
+                BranchClosure.branch_id == branch.id,
+                BranchClosure.start_date <= target_date,
+                BranchClosure.end_date >= target_date,
+            )
+        )
+        closures = closure_res.scalars().all()
+        for c in closures:
+            if not c.override_open_time and not c.override_close_time:
+                raise AppException(
+                    "BRANCH_CLOSED",
+                    f"Salon is closed on {target_date} ({c.reason or 'Holiday'}).",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+        # 2. Branch Operating Hours
+        weekday = target_date.weekday()
+        hours_res = await db.execute(
+            select(BranchHours).where(
+                BranchHours.branch_id == branch.id,
+                BranchHours.weekday == weekday,
+            )
+        )
+        hours = hours_res.scalar_one_or_none()
+        if hours:
+            if hours.is_closed:
+                raise AppException(
+                    "BRANCH_CLOSED",
+                    f"Salon is closed on {target_date.strftime('%A')}s.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            if hours.open_time and hours.close_time:
+                appt_s = local_start.time()
+                appt_e = local_end.time()
+                if appt_s < hours.open_time or appt_e > hours.close_time:
+                    raise AppException(
+                        "OUTSIDE_HOURS",
+                        f"Appointment ({appt_s.strftime('%I:%M %p')} - {appt_e.strftime('%I:%M %p')}) "
+                        f"falls outside salon operating hours ({hours.open_time.strftime('%I:%M %p')} - {hours.close_time.strftime('%I:%M %p')}).",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+
+        # 3. Staff Leave
+        leave_res = await db.execute(
+            select(StaffLeave).where(
+                StaffLeave.staff_id == staff.id,
+                StaffLeave.status == "approved",
+                StaffLeave.start_time <= ends_at,
+                StaffLeave.end_time >= starts_at,
+            )
+        )
+        approved_leaves = leave_res.scalars().all()
+        if approved_leaves:
+            l = approved_leaves[0]
+            raise AppException(
+                "STAFF_ON_LEAVE",
+                f"Stylist {staff.display_name} is on approved leave on {target_date} ({l.reason or 'Leave'}).",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 4. Staff Working Schedule & Breaks
+        sched_res = await db.execute(
+            select(StaffSchedule).where(
+                StaffSchedule.staff_id == staff.id,
+                StaffSchedule.weekday == weekday,
+            )
+        )
+        schedules = sched_res.scalars().all()
+        if schedules:
+            work_shifts = [s for s in schedules if s.kind == "work"]
+            break_intervals = [s for s in schedules if s.kind == "break"]
+
+            if work_shifts:
+                appt_s = local_start.time()
+                appt_e = local_end.time()
+                # Must fall within at least one work shift
+                in_shift = any(w.start_time <= appt_s and appt_e <= w.end_time for w in work_shifts)
+                if not in_shift:
+                    shift_str = ", ".join(f"{w.start_time.strftime('%I:%M %p')}-{w.end_time.strftime('%I:%M %p')}" for w in work_shifts)
+                    raise AppException(
+                        "STAFF_UNAVAILABLE",
+                        f"Stylist {staff.display_name} work shift on {target_date.strftime('%A')} is {shift_str}.",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            # Cannot overlap breaks
+            appt_s = local_start.time()
+            appt_e = local_end.time()
+            for b in break_intervals:
+                if not (appt_e <= b.start_time or appt_s >= b.end_time):
+                    raise AppException(
+                        "STAFF_ON_BREAK",
+                        f"Stylist {staff.display_name} is on scheduled break ({b.start_time.strftime('%I:%M %p')} - {b.end_time.strftime('%I:%M %p')}).",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
 
     @staticmethod
     async def create_slot_hold(
@@ -247,6 +379,16 @@ class BookingService:
             ends_at = item.starts_at + timedelta(minutes=duration_min)
             buffer_before = item.buffer_before_min if item.buffer_before_min else (bs.buffer_before_min or 0)
             buffer_after = item.buffer_after_min if item.buffer_after_min else (bs.buffer_after_min or 0)
+
+            # Enforce salon hours, branch closures, and staff availability rules
+            if not data.override_notice_restrictions:
+                await BookingService._validate_availability_rules(
+                    db=db,
+                    branch=branch,
+                    staff=staff_member,
+                    starts_at=item.starts_at,
+                    ends_at=ends_at,
+                )
 
             subtotal += line_price
 
@@ -475,6 +617,21 @@ class BookingService:
         old_status = appointment.status
         new_status = data.status
 
+        # Validate state machine transition
+        if new_status == old_status:
+            return await BookingService.get_appointment(
+                db=db, organization_id=organization_id, appointment_id=appointment.id
+            )
+
+        allowed = BookingService.VALID_STATUS_TRANSITIONS.get(old_status, set())
+        if new_status not in allowed:
+            allowed_str = ", ".join(sorted(allowed)) if allowed else "none (terminal state)"
+            raise AppException(
+                "INVALID_STATUS_TRANSITION",
+                f"Cannot transition appointment from '{old_status}' to '{new_status}'. Allowed transitions: [{allowed_str}].",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
         appointment.status = new_status
         appointment.version += 1
         now_utc = datetime.now(timezone.utc)
@@ -489,6 +646,13 @@ class BookingService:
                 update(DBAppointmentService)
                 .where(DBAppointmentService.appointment_id == appointment_id)
                 .values(status="cancelled", updated_at=now_utc)
+            )
+        elif new_status == "no_show":
+            # Releasing occupied status frees stylist schedule
+            await db.execute(
+                update(DBAppointmentService)
+                .where(DBAppointmentService.appointment_id == appointment_id)
+                .values(status="no_show", updated_at=now_utc)
             )
         elif new_status == "completed":
             appointment.completed_at = now_utc
@@ -528,18 +692,20 @@ class BookingService:
         customer_id: Optional[uuid.UUID] = None,
         staff_id: Optional[uuid.UUID] = None,
         status_filter: Optional[str] = None,
+        search: Optional[str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> List[AppointmentSummaryResponse]:
-        """Queries appointments with filtering and eager relationship loading."""
+        """Queries appointments with filtering, search and eager relationship loading."""
         query = (
             select(Appointment)
             .options(
                 selectinload(Appointment.customer),
                 selectinload(Appointment.branch),
-                selectinload(Appointment.services),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
             )
             .where(Appointment.organization_id == organization_id)
         )
@@ -555,6 +721,16 @@ class BookingService:
         if end_date:
             query = query.where(Appointment.start_at <= end_date)
 
+        if search:
+            search_pattern = f"%{search.strip()}%"
+            query = query.join(Appointment.customer).where(
+                or_(
+                    Customer.full_name.ilike(search_pattern),
+                    Customer.phone_e164.ilike(search_pattern),
+                    Appointment.notes.ilike(search_pattern),
+                )
+            )
+
         if staff_id:
             query = query.join(Appointment.services).where(
                 DBAppointmentService.staff_id == staff_id
@@ -564,31 +740,61 @@ class BookingService:
         res = await db.execute(query)
         appointments = res.scalars().all()
 
-        return [
-            AppointmentSummaryResponse(
-                id=a.id,
-                organization_id=a.organization_id,
-                branch_id=a.branch_id,
-                branch_name=a.branch.name if a.branch else None,
-                customer_id=a.customer_id,
-                customer_name=a.customer.full_name if a.customer else None,
-                customer_phone=a.customer.phone_e164 if a.customer else None,
-                status=a.status,
-                source=a.source,
-                start_at=a.start_at,
-                end_at=a.end_at,
-                grand_total=a.grand_total,
-                advance_required=a.advance_required,
-                advance_paid=a.advance_paid,
-                balance_due=a.balance_due,
-                notes=a.notes,
-                version=a.version,
-                services_count=len(a.services),
-                created_at=a.created_at,
-                updated_at=a.updated_at,
+        results: List[AppointmentSummaryResponse] = []
+        for a in appointments:
+            primary_svc = a.services[0] if a.services else None
+            p_svc_name = primary_svc.service.name if (primary_svc and primary_svc.service) else None
+            p_staff_name = primary_svc.staff.display_name if (primary_svc and primary_svc.staff) else None
+            p_staff_id = primary_svc.staff_id if primary_svc else None
+
+            svc_summaries = [
+                AppointmentServiceSummary(
+                    id=s.id,
+                    service_id=s.service_id,
+                    service_name=s.service.name if s.service else "Service",
+                    staff_id=s.staff_id,
+                    staff_name=s.staff.display_name if s.staff else "Stylist",
+                    starts_at=s.starts_at,
+                    ends_at=s.ends_at,
+                    buffer_before_min=s.buffer_before_min or 0,
+                    buffer_after_min=s.buffer_after_min or 0,
+                    duration_min=s.duration_min,
+                    price=s.price,
+                    status=s.status,
+                )
+                for s in a.services
+            ]
+
+            results.append(
+                AppointmentSummaryResponse(
+                    id=a.id,
+                    organization_id=a.organization_id,
+                    branch_id=a.branch_id,
+                    branch_name=a.branch.name if a.branch else None,
+                    customer_id=a.customer_id,
+                    customer_name=a.customer.full_name if a.customer else None,
+                    customer_phone=a.customer.phone_e164 if a.customer else None,
+                    status=a.status,
+                    source=a.source,
+                    start_at=a.start_at,
+                    end_at=a.end_at,
+                    grand_total=a.grand_total,
+                    advance_required=a.advance_required,
+                    advance_paid=a.advance_paid,
+                    balance_due=a.balance_due,
+                    notes=a.notes,
+                    version=a.version,
+                    services_count=len(a.services),
+                    primary_service_name=p_svc_name,
+                    primary_staff_name=p_staff_name,
+                    primary_staff_id=p_staff_id,
+                    services=svc_summaries,
+                    created_at=a.created_at,
+                    updated_at=a.updated_at,
+                )
             )
-            for a in appointments
-        ]
+
+        return results
 
     @staticmethod
     async def get_appointment(

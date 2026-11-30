@@ -464,7 +464,12 @@ async def test_slot_unavailable_conflict_handling(org_id, branch_id, service_id,
     )
     m_staff = MagicMock(); m_staff.scalar_one_or_none.return_value = Staff(id=staff_id, branch_id=branch_id, is_active=True, is_bookable=True)
 
-    mock_db.execute.side_effect = [m_cust, m_branch, m_bs, m_staff]
+    m_closure = MagicMock(); m_closure.scalars.return_value.all.return_value = []
+    m_hours = MagicMock(); m_hours.scalar_one_or_none.return_value = None
+    m_leave = MagicMock(); m_leave.scalars.return_value.all.return_value = []
+    m_sched = MagicMock(); m_sched.scalars.return_value.all.return_value = []
+
+    mock_db.execute.side_effect = [m_cust, m_branch, m_bs, m_staff, m_closure, m_hours, m_leave, m_sched]
 
     # Simulate Postgres GiST Exclusion Violation on commit
     mock_db.commit.side_effect = IntegrityError(

@@ -92,6 +92,10 @@ class AppointmentSummaryResponse(BaseModel):
     notes: Optional[str] = None
     version: int
     services_count: int = 1
+    primary_service_name: Optional[str] = None
+    primary_staff_name: Optional[str] = None
+    primary_staff_id: Optional[uuid.UUID] = None
+    services: List[AppointmentServiceSummary] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

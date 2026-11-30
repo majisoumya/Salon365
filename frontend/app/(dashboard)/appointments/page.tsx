@@ -1,30 +1,1720 @@
 "use client";
 
-import React from "react";
-import { ModulePlaceholder } from "@/components/layout/module-placeholder";
-import { Calendar } from "lucide-react";
+import React, { useEffect, useState, useMemo, useCallback } from "react";
+import { useAuth } from "@/lib/auth-context";
+import { useBranch } from "@/lib/branch-context";
+import { useToast } from "@/components/ui/toast";
+import {
+  Calendar as CalendarIcon,
+  Clock,
+  User,
+  Users,
+  Search,
+  Plus,
+  Phone,
+  Scissors,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  AlertTriangle,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
+  Filter,
+  DollarSign,
+  History,
+  FileText,
+  Building2,
+  ArrowRight,
+  Play,
+  CheckCheck,
+  Ban,
+  CalendarDays,
+  ListFilter,
+  Sparkles,
+  ExternalLink,
+  Info,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Dialog } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Skeleton } from "@/components/ui/skeleton";
+import { StatCard } from "@/components/ui/stat-card";
 
-export default function AppointmentsPlaceholderPage() {
+// ============================================================================
+// TYPES & DATA CONTRACTS
+// ============================================================================
+
+export type AppointmentStatus =
+  | "pending_payment"
+  | "confirmed"
+  | "checked_in"
+  | "in_service"
+  | "completed"
+  | "cancelled"
+  | "no_show"
+  | "expired";
+
+interface ServiceLineSummary {
+  id: string;
+  service_id: string;
+  service_name: string;
+  staff_id: string;
+  staff_name: string;
+  starts_at: string;
+  ends_at: string;
+  buffer_before_min: number;
+  buffer_after_min: number;
+  duration_min: number;
+  price: string;
+  status: string;
+}
+
+interface StatusHistoryItem {
+  id: string;
+  from_status?: string | null;
+  to_status: string;
+  changed_by_type: string;
+  reason?: string | null;
+  created_at: string;
+}
+
+interface AppointmentItem {
+  id: string;
+  organization_id: string;
+  branch_id: string;
+  branch_name?: string | null;
+  customer_id: string;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  status: AppointmentStatus;
+  source: string;
+  start_at: string;
+  end_at: string;
+  grand_total: string;
+  advance_required: string;
+  advance_paid: string;
+  balance_due: string;
+  notes?: string | null;
+  version: number;
+  services_count: number;
+  primary_service_name?: string | null;
+  primary_staff_name?: string | null;
+  primary_staff_id?: string | null;
+  services: ServiceLineSummary[];
+  created_at: string;
+  updated_at: string;
+}
+
+interface AppointmentDetail extends AppointmentItem {
+  subtotal: string;
+  discount_total: string;
+  surge_total: string;
+  tax_total: string;
+  wallet_applied: string;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
+  completed_at?: string | null;
+  status_history: StatusHistoryItem[];
+}
+
+interface BranchStaff {
+  id: string;
+  display_name: string;
+  designation?: string | null;
+  is_active: boolean;
+  is_bookable: boolean;
+}
+
+interface BranchCatalogService {
+  id: string;
+  service_id: string;
+  service: {
+    id: string;
+    name: string;
+    category_id?: string;
+  };
+  base_price: string;
+  duration_min: number;
+  buffer_before_min?: number;
+  buffer_after_min?: number;
+  is_active: boolean;
+}
+
+interface CustomerOption {
+  id: string;
+  full_name: string;
+  phone_e164: string;
+  is_sensitive?: boolean;
+}
+
+// Status Visual Config
+const STATUS_CONFIG: Record<
+  AppointmentStatus,
+  { label: string; badgeVariant: "default" | "primary" | "success" | "warning" | "destructive" | "outline" | "muted"; bg: string; border: string; text: string }
+> = {
+  pending_payment: {
+    label: "Pending Deposit",
+    badgeVariant: "warning",
+    bg: "bg-amber-500/10 dark:bg-amber-500/20",
+    border: "border-amber-500/40",
+    text: "text-amber-700 dark:text-amber-400",
+  },
+  confirmed: {
+    label: "Confirmed",
+    badgeVariant: "primary",
+    bg: "bg-blue-500/10 dark:bg-blue-500/20",
+    border: "border-blue-500/40",
+    text: "text-blue-700 dark:text-blue-400",
+  },
+  checked_in: {
+    label: "Checked In",
+    badgeVariant: "default",
+    bg: "bg-purple-500/10 dark:bg-purple-500/20",
+    border: "border-purple-500/40",
+    text: "text-purple-700 dark:text-purple-400",
+  },
+  in_service: {
+    label: "In Service",
+    badgeVariant: "success",
+    bg: "bg-emerald-500/15 dark:bg-emerald-500/25",
+    border: "border-emerald-500/50",
+    text: "text-emerald-700 dark:text-emerald-400",
+  },
+  completed: {
+    label: "Completed",
+    badgeVariant: "muted",
+    bg: "bg-zinc-500/10 dark:bg-zinc-500/20",
+    border: "border-zinc-500/30",
+    text: "text-zinc-700 dark:text-zinc-400",
+  },
+  cancelled: {
+    label: "Cancelled",
+    badgeVariant: "destructive",
+    bg: "bg-red-500/10 dark:bg-red-500/20",
+    border: "border-red-500/30",
+    text: "text-red-700 dark:text-red-400",
+  },
+  no_show: {
+    label: "No Show",
+    badgeVariant: "destructive",
+    bg: "bg-rose-500/15 dark:bg-rose-500/25",
+    border: "border-rose-500/40",
+    text: "text-rose-700 dark:text-rose-400",
+  },
+  expired: {
+    label: "Expired",
+    badgeVariant: "muted",
+    bg: "bg-zinc-500/10 dark:bg-zinc-500/20",
+    border: "border-zinc-500/30",
+    text: "text-zinc-500 dark:text-zinc-500",
+  },
+};
+
+// ============================================================================
+// COMPONENT
+// ============================================================================
+
+export default function AppointmentsPage() {
+  const { user, hasPermission } = useAuth();
+  const { branches, activeBranch } = useBranch();
+  const { showToast } = useToast();
+
+  // State: Navigation & Filters
+  const [viewMode, setViewMode] = useState<"day" | "week" | "list">("day");
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    const today = new Date();
+    return today.toISOString().split("T")[0];
+  });
+  const [staffFilter, setStaffFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
+  // State: Data
+  const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [staffList, setStaffList] = useState<BranchStaff[]>([]);
+  const [catalogServices, setCatalogServices] = useState<BranchCatalogService[]>([]);
+  const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Modals
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState<boolean>(false);
+  const [appointmentDetail, setAppointmentDetail] = useState<AppointmentDetail | null>(null);
+  const [isDetailLoading, setIsDetailLoading] = useState<boolean>(false);
+
+  // New Booking Modal
+  const [bookingModalOpen, setBookingModalOpen] = useState<boolean>(false);
+  const [isBookingSubmitting, setIsBookingSubmitting] = useState<boolean>(false);
+  const [bookingForm, setBookingForm] = useState({
+    customerId: "",
+    newCustomer: false,
+    newCustomerName: "",
+    newCustomerPhone: "",
+    serviceId: "",
+    staffId: "",
+    timeSlot: "11:00",
+    source: "dashboard",
+    notes: "",
+    isSensitive: false,
+    overrideRestrictions: false,
+  });
+
+  // Reschedule Modal
+  const [rescheduleModalOpen, setRescheduleModalOpen] = useState<boolean>(false);
+  const [rescheduleForm, setRescheduleForm] = useState({
+    newDate: "",
+    newTime: "11:00",
+    newStaffId: "",
+    reason: "",
+  });
+  const [isRescheduleSubmitting, setIsRescheduleSubmitting] = useState<boolean>(false);
+
+  // Cancel Modal
+  const [cancelModalOpen, setCancelModalOpen] = useState<boolean>(false);
+  const [cancelReason, setCancelReason] = useState<string>("Client requested cancellation");
+  const [isCancelSubmitting, setIsCancelSubmitting] = useState<boolean>(false);
+
+  const currentBranch = useMemo(
+    () => activeBranch || branches[0],
+    [branches, activeBranch]
+  );
+
+  // Permissions
+  const canRead = hasPermission("appointments.read", currentBranch?.id);
+  const canWrite = hasPermission("appointments.write", currentBranch?.id);
+  const canStatus = hasPermission("appointments.status", currentBranch?.id);
+
+  // ============================================================================
+  // DATA FETCHING
+  // ============================================================================
+
+  const fetchStaffAndServices = useCallback(async () => {
+    if (!currentBranch?.id) return;
+    try {
+      // 1. Fetch Staff
+      const staffRes = await fetch(`/api/v1/branches/${currentBranch.id}/staff`, { credentials: "include" });
+      if (staffRes.ok) {
+        const staffData: BranchStaff[] = await staffRes.json();
+        setStaffList(staffData.filter((s) => s.is_active && s.is_bookable));
+      }
+
+      // 2. Fetch Branch Services
+      const srvRes = await fetch(`/api/v1/branches/${currentBranch.id}/services`, { credentials: "include" });
+      if (srvRes.ok) {
+        const srvData: BranchCatalogService[] = await srvRes.json();
+        setCatalogServices(srvData.filter((s) => s.is_active));
+      }
+
+      // 3. Fetch Customers for Quick Picker
+      const custRes = await fetch(`/api/v1/customers?limit=100`, { credentials: "include" });
+      if (custRes.ok) {
+        const custData = await custRes.json();
+        setCustomers(
+          custData.map((c: any) => ({
+            id: c.id,
+            full_name: c.full_name,
+            phone_e164: c.phone_e164,
+            is_sensitive: c.is_sensitive,
+          }))
+        );
+      }
+    } catch (e) {
+      console.error("Failed to load staff/services", e);
+    }
+  }, [currentBranch]);
+
+  const fetchAppointments = useCallback(async () => {
+    if (!currentBranch?.id) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      // Calculate start and end date range depending on view mode
+      let startDateStr = selectedDate;
+      let endDateStr = selectedDate;
+
+      if (viewMode === "week") {
+        const cur = new Date(selectedDate);
+        const day = cur.getDay();
+        const diffToMon = cur.getDate() - day + (day === 0 ? -6 : 1);
+        const mon = new Date(cur.setDate(diffToMon));
+        const sun = new Date(mon);
+        sun.setDate(mon.getDate() + 6);
+        startDateStr = mon.toISOString().split("T")[0];
+        endDateStr = sun.toISOString().split("T")[0];
+      }
+
+      // Range in UTC (full start of day to end of day)
+      const startIso = new Date(`${startDateStr}T00:00:00Z`).toISOString();
+      const endIso = new Date(`${endDateStr}T23:59:59Z`).toISOString();
+
+      let url = `/api/v1/appointments?branch_id=${currentBranch.id}&start_date=${encodeURIComponent(
+        startIso
+      )}&end_date=${encodeURIComponent(endIso)}&limit=150`;
+
+      if (staffFilter !== "all") {
+        url += `&staff_id=${staffFilter}`;
+      }
+      if (statusFilter !== "all") {
+        url += `&status=${statusFilter}`;
+      }
+      if (searchQuery.trim()) {
+        url += `&search=${encodeURIComponent(searchQuery.trim())}`;
+      }
+
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail?.message || "Failed to load appointments");
+      }
+      const data: AppointmentItem[] = await res.json();
+      setAppointments(data);
+    } catch (err: any) {
+      setError(err.message || "Network error loading appointments.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [currentBranch, selectedDate, viewMode, staffFilter, statusFilter, searchQuery]);
+
+  useEffect(() => {
+    fetchStaffAndServices();
+  }, [fetchStaffAndServices]);
+
+  useEffect(() => {
+    fetchAppointments();
+  }, [fetchAppointments]);
+
+  // Load Appointment Details when viewing
+  const loadAppointmentDetail = useCallback(async (appointmentId: string) => {
+    setIsDetailLoading(true);
+    setSelectedAppointmentId(appointmentId);
+    setDetailModalOpen(true);
+    try {
+      const res = await fetch(`/api/v1/appointments/${appointmentId}`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to load appointment dossier");
+      const data: AppointmentDetail = await res.json();
+      setAppointmentDetail(data);
+    } catch (e: any) {
+      showToast(e.message || "Failed to load details", "error", "Error");
+      setDetailModalOpen(false);
+    } finally {
+      setIsDetailLoading(false);
+    }
+  }, [showToast]);
+
+  // ============================================================================
+  // DATE HELPERS
+  // ============================================================================
+
+  const shiftDate = (deltaDays: number) => {
+    const cur = new Date(selectedDate);
+    cur.setDate(cur.getDate() + deltaDays);
+    setSelectedDate(cur.toISOString().split("T")[0]);
+  };
+
+  const jumpToToday = () => {
+    setSelectedDate(new Date().toISOString().split("T")[0]);
+  };
+
+  const formattedSelectedDate = useMemo(() => {
+    try {
+      const [year, month, day] = selectedDate.split("-").map(Number);
+      const d = new Date(year, month - 1, day);
+      return d.toLocaleDateString("en-US", {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    } catch {
+      return selectedDate;
+    }
+  }, [selectedDate]);
+
+  // Summary Metrics
+  const metrics = useMemo(() => {
+    const total = appointments.length;
+    const confirmed = appointments.filter((a) => a.status === "confirmed").length;
+    const checkedIn = appointments.filter((a) => a.status === "checked_in").length;
+    const inService = appointments.filter((a) => a.status === "in_service").length;
+    const completed = appointments.filter((a) => a.status === "completed").length;
+    const cancelled = appointments.filter((a) => a.status === "cancelled" || a.status === "no_show").length;
+    return { total, confirmed, checkedIn, inService, completed, cancelled };
+  }, [appointments]);
+
+  // ============================================================================
+  // STATUS TRANSITION ACTIONS
+  // ============================================================================
+
+  const handleStatusTransition = async (newStatus: AppointmentStatus, reason?: string) => {
+    if (!selectedAppointmentId) return;
+    try {
+      const res = await fetch(`/api/v1/appointments/${selectedAppointmentId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ status: newStatus, reason: reason || `Updated to ${newStatus}` }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail?.message || `Failed to update status to ${newStatus}`);
+      }
+      showToast(`Appointment transitioned to ${STATUS_CONFIG[newStatus].label}.`, "success", "Status Updated");
+      setDetailModalOpen(false);
+      fetchAppointments();
+    } catch (e: any) {
+      showToast(e.message, "error", "Transition Rejected");
+    }
+  };
+
+  // ============================================================================
+  // MANUAL BOOKING SUBMISSION
+  // ============================================================================
+
+  const handleCreateBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentBranch?.id) return;
+    setIsBookingSubmitting(true);
+    try {
+      let finalCustomerId = bookingForm.customerId;
+
+      // Inline Customer Creation if requested
+      if (bookingForm.newCustomer) {
+        if (!bookingForm.newCustomerName.trim() || !bookingForm.newCustomerPhone.trim()) {
+          throw new Error("Client name and phone number are required.");
+        }
+        const custRes = await fetch("/api/v1/customers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            full_name: bookingForm.newCustomerName.trim(),
+            phone_e164: bookingForm.newCustomerPhone.trim(),
+            preferred_branch_id: currentBranch.id,
+            is_sensitive: bookingForm.isSensitive,
+            source: bookingForm.source === "walk_in" ? "walk_in" : "dashboard",
+          }),
+        });
+        if (!custRes.ok) {
+          const err = await custRes.json().catch(() => ({}));
+          throw new Error(err.detail?.message || "Failed to register new client.");
+        }
+        const newCust = await custRes.json();
+        finalCustomerId = newCust.id;
+      }
+
+      if (!finalCustomerId) {
+        throw new Error("Please select or create a customer.");
+      }
+      if (!bookingForm.serviceId) {
+        throw new Error("Please select a service.");
+      }
+      if (!bookingForm.staffId) {
+        throw new Error("Please select a stylist.");
+      }
+
+      // Combine Date + TimeSlot into ISO
+      const startsAtIso = new Date(`${selectedDate}T${bookingForm.timeSlot}:00Z`).toISOString();
+
+      const payload = {
+        branch_id: currentBranch.id,
+        customer_id: finalCustomerId,
+        source: bookingForm.source,
+        notes: bookingForm.notes.trim() || undefined,
+        override_notice_restrictions: bookingForm.overrideRestrictions,
+        services: [
+          {
+            service_id: bookingForm.serviceId,
+            staff_id: bookingForm.staffId,
+            starts_at: startsAtIso,
+          },
+        ],
+      };
+
+      const res = await fetch("/api/v1/appointments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          throw new Error(
+            errJson.detail?.message ||
+              "Slot unavailable: The stylist already has an overlapping appointment or hold during this window."
+          );
+        }
+        throw new Error(errJson.detail?.message || "Failed to book appointment.");
+      }
+
+      showToast("Booking confirmed and stylist schedule reserved.", "success", "Appointment Created");
+      setBookingModalOpen(false);
+      fetchAppointments();
+      fetchStaffAndServices();
+    } catch (e: any) {
+      showToast(e.message, "error", "Booking Failed");
+    } finally {
+      setIsBookingSubmitting(false);
+    }
+  };
+
+  // ============================================================================
+  // RESCHEDULE SUBMISSION
+  // ============================================================================
+
+  const handleReschedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedAppointmentId) return;
+    setIsRescheduleSubmitting(true);
+    try {
+      const startsAtIso = new Date(`${rescheduleForm.newDate}T${rescheduleForm.newTime}:00Z`).toISOString();
+      const payload: any = {
+        new_starts_at: startsAtIso,
+        reason: rescheduleForm.reason.trim() || "Rescheduled via staff dashboard",
+      };
+      if (rescheduleForm.newStaffId) {
+        payload.new_staff_id = rescheduleForm.newStaffId;
+      }
+
+      const res = await fetch(`/api/v1/appointments/${selectedAppointmentId}/reschedule`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail?.message || "Failed to reschedule appointment.");
+      }
+
+      showToast("Appointment successfully shifted to the new slot.", "success", "Rescheduled");
+      setRescheduleModalOpen(false);
+      setDetailModalOpen(false);
+      fetchAppointments();
+    } catch (e: any) {
+      showToast(e.message, "error", "Reschedule Conflict");
+    } finally {
+      setIsRescheduleSubmitting(false);
+    }
+  };
+
+  // ============================================================================
+  // CANCEL SUBMISSION
+  // ============================================================================
+
+  const handleCancelAppointment = async () => {
+    if (!selectedAppointmentId) return;
+    setIsCancelSubmitting(true);
+    try {
+      const res = await fetch(
+        `/api/v1/appointments/${selectedAppointmentId}?reason=${encodeURIComponent(cancelReason.trim())}`,
+        { method: "DELETE", credentials: "include" }
+      );
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail?.message || "Failed to cancel appointment.");
+      }
+      showToast("Appointment cancelled and stylist time slot released.", "success", "Cancelled");
+      setCancelModalOpen(false);
+      setDetailModalOpen(false);
+      fetchAppointments();
+    } catch (e: any) {
+      showToast(e.message, "error", "Cancellation Failed");
+    } finally {
+      setIsCancelSubmitting(false);
+    }
+  };
+
+  // ============================================================================
+  // RENDER HELPERS
+  // ============================================================================
+
+  const timeSlots = useMemo(() => {
+    const slots = [];
+    for (let h = 9; h <= 20; h++) {
+      const hStr = h < 10 ? `0${h}` : `${h}`;
+      slots.push(`${hStr}:00`);
+      slots.push(`${hStr}:30`);
+    }
+    return slots;
+  }, []);
+
   return (
-    <ModulePlaceholder
-      title="Appointments & Multi-Stylist Calendar"
-      moduleName="Appointments"
-      step="Step 13"
-      icon={<Calendar className="w-5 h-5" />}
-      description="Visual multi-stylist calendar, slot availability engine, appointment lifecycle status transitions, and drag-and-drop rescheduling."
-      features={[
-        "Resource timeline grid with stylist columns on desktop and agenda on mobile",
-        "Slot availability calculation with buffer times and branch operating windows",
-        "Status workflow: Booked -> Confirmed -> Checked-In -> In-Service -> Completed -> Paid",
-        "Conflict prevention with PostgreSQL transactional isolation and locking",
-        "Quick client lookup and walk-in counter booking wizard",
-      ]}
-      databaseTables={[
-        "appointments",
-        "appointment_services",
-        "appointment_status_history",
-        "branch_hours",
-      ]}
-    />
+    <div className="space-y-6">
+      {/* 1. Header & Primary Navigation */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
+              Appointments & Calendar
+            </h1>
+            <Badge variant="default" className="text-xs bg-brand-500/10 text-brand-700 dark:text-brand-300 border-brand-500/30">
+              <Building2 className="w-3 h-3 mr-1" />
+              {currentBranch?.name || "All Branches"}
+            </Badge>
+          </div>
+          <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
+            Real-time multi-stylist calendar, transactional slot protection, and visit lifecycle operations.
+          </p>
+        </div>
+
+        {/* View Switcher & New Appointment CTA */}
+        <div className="flex items-center gap-3">
+          <div className="flex items-center rounded-lg bg-zinc-100 dark:bg-zinc-800 p-1 border border-zinc-200 dark:border-zinc-700">
+            <button
+              onClick={() => setViewMode("day")}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                viewMode === "day"
+                  ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                  : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900"
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5 inline-block mr-1.5" />
+              Day Timeline
+            </button>
+            <button
+              onClick={() => setViewMode("week")}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                viewMode === "week"
+                  ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                  : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900"
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5 inline-block mr-1.5" />
+              7-Day View
+            </button>
+            <button
+              onClick={() => setViewMode("list")}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                viewMode === "list"
+                  ? "bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                  : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900"
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5 inline-block mr-1.5" />
+              Register List
+            </button>
+          </div>
+
+          {canWrite && (
+            <Button
+              onClick={() => {
+                setBookingForm({
+                  customerId: "",
+                  newCustomer: false,
+                  newCustomerName: "",
+                  newCustomerPhone: "",
+                  serviceId: catalogServices[0]?.service_id || "",
+                  staffId: staffList[0]?.id || "",
+                  timeSlot: "11:00",
+                  source: "dashboard",
+                  notes: "",
+                  isSensitive: false,
+                  overrideRestrictions: false,
+                });
+                setBookingModalOpen(true);
+              }}
+              className="bg-brand-600 hover:bg-brand-700 text-white shadow-sm gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              Book Appointment
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* 2. Stat Ribbons */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <StatCard title="Total Scheduled" value={metrics.total} icon={<CalendarIcon className="w-4 h-4 text-brand-600" />} />
+        <StatCard title="Confirmed" value={metrics.confirmed} icon={<CheckCircle2 className="w-4 h-4 text-blue-600" />} />
+        <StatCard title="Checked In" value={metrics.checkedIn} icon={<User className="w-4 h-4 text-purple-600" />} />
+        <StatCard title="In Service" value={metrics.inService} icon={<Scissors className="w-4 h-4 text-emerald-600" />} />
+        <StatCard title="Completed" value={metrics.completed} icon={<CheckCheck className="w-4 h-4 text-zinc-600" />} />
+        <StatCard title="Cancelled / No-Show" value={metrics.cancelled} icon={<Ban className="w-4 h-4 text-rose-600" />} />
+      </div>
+
+      {/* 3. Operational Toolbar (Date Controls & Filters) */}
+      <Card className="p-4 bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          {/* Date Picker & Jumpers */}
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => shiftDate(viewMode === "week" ? -7 : -1)}>
+              <ChevronLeft className="w-4 h-4" />
+            </Button>
+            <Button variant="outline" size="sm" onClick={jumpToToday}>
+              Today
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => shiftDate(viewMode === "week" ? 7 : 1)}>
+              <ChevronRight className="w-4 h-4" />
+            </Button>
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/60">
+              <CalendarIcon className="w-4 h-4 text-zinc-500" />
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="bg-transparent text-sm font-medium text-zinc-800 dark:text-zinc-200 focus:outline-none"
+              />
+            </div>
+            <span className="text-sm font-semibold text-zinc-700 dark:text-zinc-300 ml-1">
+              {formattedSelectedDate}
+            </span>
+          </div>
+
+          {/* Stylist & Status Filters + Search */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Staff Filter */}
+            <select
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-2.5 py-1.5 text-zinc-700 dark:text-zinc-300 focus:outline-none focus:ring-1 focus:ring-brand-500"
+            >
+              <option value="all">All Stylists ({staffList.length})</option>
+              {staffList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.display_name} {s.designation ? `(${s.designation})` : ""}
+                </option>
+              ))}
+            </select>
+
+            {/* Status Filter */}
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-2.5 py-1.5 text-zinc-700 dark:text-zinc-300 focus:outline-none focus:ring-1 focus:ring-brand-500"
+            >
+              <option value="all">All Statuses</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="checked_in">Checked In</option>
+              <option value="in_service">In Service</option>
+              <option value="completed">Completed</option>
+              <option value="pending_payment">Pending Deposit</option>
+              <option value="no_show">No Show</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+
+            {/* Keyword Search */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-zinc-400" />
+              <input
+                type="text"
+                placeholder="Search client, phone, note..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="text-xs pl-8 pr-3 py-1.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-brand-500 w-48 sm:w-56"
+              />
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* 4. Main View Display */}
+      {isLoading ? (
+        <div className="space-y-4">
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-96 w-full" />
+        </div>
+      ) : error ? (
+        <Card className="p-8 text-center bg-red-50 dark:bg-red-950/20 border-red-200 dark:border-red-900">
+          <AlertCircle className="w-8 h-8 text-red-600 mx-auto mb-2" />
+          <h3 className="font-semibold text-red-900 dark:text-red-200">Unable to load appointments</h3>
+          <p className="text-sm text-red-700 dark:text-red-300 mt-1">{error}</p>
+          <Button variant="outline" size="sm" onClick={fetchAppointments} className="mt-4">
+            Retry Loading
+          </Button>
+        </Card>
+      ) : (
+        <>
+          {/* VIEW 1: DAY TIMELINE (RESOURCE GRID) */}
+          {viewMode === "day" && (
+            <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 overflow-hidden">
+              <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Scissors className="w-4 h-4 text-brand-600" />
+                  <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Stylist Timeline Grid &bull; {formattedSelectedDate}
+                  </span>
+                </div>
+                <div className="text-xs text-zinc-500">
+                  {appointments.length} appointment{appointments.length === 1 ? "" : "s"} scheduled
+                </div>
+              </div>
+
+              {staffList.length === 0 ? (
+                <div className="p-8">
+                  <EmptyState
+                    icon={<Users className="w-8 h-8 text-zinc-400" />}
+                    title="No bookable stylists found"
+                    description="Assign stylists to this branch in Staff management to display the resource grid."
+                  />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <div className="min-w-[760px]">
+                    {/* Column Headers (Stylists) */}
+                    <div className="grid grid-cols-[100px_repeat(auto-fit,minmax(180px,1fr))] border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/50 sticky top-0 z-10">
+                      <div className="p-3 text-xs font-semibold text-zinc-500 border-r border-zinc-200 dark:border-zinc-800 flex items-center justify-center">
+                        TIME
+                      </div>
+                      {staffList.map((st) => (
+                        <div
+                          key={st.id}
+                          className="p-3 border-r border-zinc-200 dark:border-zinc-800 text-center last:border-r-0"
+                        >
+                          <div className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+                            {st.display_name}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 truncate">
+                            {st.designation || "Stylist"}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Timeline Rows */}
+                    <div className="divide-y divide-zinc-100 dark:divide-zinc-800/60">
+                      {timeSlots.map((time) => (
+                        <div
+                          key={time}
+                          className="grid grid-cols-[100px_repeat(auto-fit,minmax(180px,1fr))] min-h-[52px] group"
+                        >
+                          {/* Time label */}
+                          <div className="p-2 text-xs font-medium text-zinc-400 text-right pr-4 border-r border-zinc-200 dark:border-zinc-800 flex items-center justify-end select-none">
+                            {time}
+                          </div>
+
+                          {/* Column Slots for each stylist */}
+                          {staffList.map((st) => {
+                            // Find appointments for this stylist matching this hour/half-hour
+                            const matchingAppts = appointments.filter((a) => {
+                              const aDate = new Date(a.start_at);
+                              const h = aDate.getUTCHours();
+                              const m = aDate.getUTCMinutes();
+                              const slotStr = `${h < 10 ? `0${h}` : h}:${m < 10 ? `0${m}` : m}`;
+                              const staffMatches = a.services?.some((s) => s.staff_id === st.id) || a.primary_staff_id === st.id;
+                              return staffMatches && slotStr === time;
+                            });
+
+                            return (
+                              <div
+                                key={st.id}
+                                className="p-1 border-r border-zinc-100 dark:border-zinc-800/60 relative hover:bg-zinc-50/40 dark:hover:bg-zinc-800/30 transition-colors last:border-r-0"
+                              >
+                                {matchingAppts.map((appt) => {
+                                  const cfg = STATUS_CONFIG[appt.status];
+                                  return (
+                                    <div
+                                      key={appt.id}
+                                      onClick={() => loadAppointmentDetail(appt.id)}
+                                      className={`p-2 rounded-md border text-xs cursor-pointer shadow-sm transition-all hover:scale-[1.01] hover:shadow-md ${cfg.bg} ${cfg.border}`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 mb-1">
+                                        <span className={`font-semibold truncate ${cfg.text}`}>
+                                          {appt.customer_name || "Guest Client"}
+                                        </span>
+                                        <Badge variant={cfg.badgeVariant} className="text-[9px] px-1.5 py-0 uppercase">
+                                          {cfg.label}
+                                        </Badge>
+                                      </div>
+                                      <div className="text-[11px] text-zinc-600 dark:text-zinc-300 font-medium truncate flex items-center gap-1">
+                                        <Scissors className="w-3 h-3 text-zinc-400 inline" />
+                                        {appt.primary_service_name || "Salon Service"}
+                                      </div>
+                                      <div className="text-[10px] text-zinc-500 mt-1 flex items-center justify-between">
+                                        <span>₹{appt.grand_total}</span>
+                                        <span>{appt.customer_phone}</span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* VIEW 2: 7-DAY CALENDAR OVERVIEW */}
+          {viewMode === "week" && (
+            <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
+              {Array.from({ length: 7 }).map((_, idx) => {
+                const base = new Date(selectedDate);
+                const day = base.getDay();
+                const diffToMon = base.getDate() - day + (day === 0 ? -6 : 1);
+                const dayDate = new Date(base.setDate(diffToMon + idx));
+                const isoDate = dayDate.toISOString().split("T")[0];
+
+                const dayAppts = appointments.filter((a) => {
+                  return a.start_at.startsWith(isoDate);
+                });
+
+                const isCurrent = isoDate === selectedDate;
+
+                return (
+                  <Card
+                    key={isoDate}
+                    className={`border transition-all ${
+                      isCurrent
+                        ? "border-brand-500 bg-brand-500/5 shadow-sm"
+                        : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"
+                    }`}
+                  >
+                    <div
+                      onClick={() => {
+                        setSelectedDate(isoDate);
+                        setViewMode("day");
+                      }}
+                      className="p-3 border-b border-zinc-100 dark:border-zinc-800 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
+                    >
+                      <div className="text-xs font-semibold text-zinc-500 uppercase">
+                        {dayDate.toLocaleDateString("en-US", { weekday: "short" })}
+                      </div>
+                      <div className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                        {dayDate.getDate()}{" "}
+                        <span className="text-xs font-normal text-zinc-500">
+                          {dayDate.toLocaleDateString("en-US", { month: "short" })}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-500 mt-0.5">
+                        {dayAppts.length} appointment{dayAppts.length === 1 ? "" : "s"}
+                      </div>
+                    </div>
+
+                    <div className="p-2 space-y-2 max-h-[460px] overflow-y-auto">
+                      {dayAppts.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-zinc-400">No bookings</div>
+                      ) : (
+                        dayAppts.map((a) => {
+                          const cfg = STATUS_CONFIG[a.status];
+                          const aTime = new Date(a.start_at).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          });
+                          return (
+                            <div
+                              key={a.id}
+                              onClick={() => loadAppointmentDetail(a.id)}
+                              className={`p-2 rounded border text-xs cursor-pointer hover:opacity-90 transition-opacity ${cfg.bg} ${cfg.border}`}
+                            >
+                              <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                                <span>{aTime}</span>
+                                <span className={cfg.text}>{cfg.label}</span>
+                              </div>
+                              <div className="font-medium text-zinc-900 dark:text-zinc-100 truncate mt-0.5">
+                                {a.customer_name}
+                              </div>
+                              <div className="text-[10px] text-zinc-500 truncate mt-0.5">
+                                {a.primary_service_name} &bull; {a.primary_staff_name}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+
+          {/* VIEW 3: REGISTER LIST (TABLE) */}
+          {viewMode === "list" && (
+            <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 overflow-hidden">
+              {appointments.length === 0 ? (
+                <div className="p-12">
+                  <EmptyState
+                    icon={<CalendarIcon className="w-10 h-10 text-zinc-400" />}
+                    title="No appointments found"
+                    description="No bookings match the selected date, staff filter, or search query."
+                  />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-zinc-50 dark:bg-zinc-800/60 text-xs font-semibold text-zinc-500 uppercase border-b border-zinc-200 dark:border-zinc-800">
+                      <tr>
+                        <th className="px-4 py-3">Client</th>
+                        <th className="px-4 py-3">Service & Stylist</th>
+                        <th className="px-4 py-3">Time & Date</th>
+                        <th className="px-4 py-3">Financials</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                      {appointments.map((appt) => {
+                        const cfg = STATUS_CONFIG[appt.status];
+                        const sDate = new Date(appt.start_at);
+                        return (
+                          <tr
+                            key={appt.id}
+                            className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/30 transition-colors"
+                          >
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                {appt.customer_name || "Guest Client"}
+                              </div>
+                              <div className="text-xs text-zinc-500 flex items-center gap-1 mt-0.5">
+                                <Phone className="w-3 h-3" />
+                                {appt.customer_phone || "—"}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="text-zinc-900 dark:text-zinc-100 font-medium">
+                                {appt.primary_service_name || "Salon Service"}
+                              </div>
+                              <div className="text-xs text-zinc-500 flex items-center gap-1 mt-0.5">
+                                <User className="w-3 h-3 text-brand-600" />
+                                {appt.primary_staff_name || "Assigned Stylist"}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                                {sDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                              </div>
+                              <div className="text-xs text-zinc-500">
+                                {sDate.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                ₹{appt.grand_total}
+                              </div>
+                              {Number(appt.advance_required) > 0 && (
+                                <div className="text-xs text-amber-600 dark:text-amber-400">
+                                  Adv: ₹{appt.advance_required}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <Badge variant={cfg.badgeVariant} className="text-xs font-medium">
+                                {cfg.label}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => loadAppointmentDetail(appt.id)}
+                                className="text-xs"
+                              >
+                                View Details
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          )}
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* 5. APPOINTMENT DETAIL & OPERATIONAL WORKFLOW MODAL */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={detailModalOpen}
+        onClose={() => {
+          setDetailModalOpen(false);
+          setAppointmentDetail(null);
+        }}
+        title="Visit Dossier & Workflow"
+        description="Review booking details, customer sensitivities, financial breakdown, and execute status operations."
+        className="max-w-2xl"
+      >
+        {isDetailLoading || !appointmentDetail ? (
+          <div className="p-6 space-y-4">
+            <Skeleton className="h-6 w-48" />
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-32 w-full" />
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Status Header Banner */}
+            <div
+              className={`p-4 rounded-lg border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                STATUS_CONFIG[appointmentDetail.status].bg
+              } ${STATUS_CONFIG[appointmentDetail.status].border}`}
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={STATUS_CONFIG[appointmentDetail.status].badgeVariant} className="text-xs uppercase">
+                    {STATUS_CONFIG[appointmentDetail.status].label}
+                  </Badge>
+                  <span className="text-xs font-mono text-zinc-500">
+                    ID: {appointmentDetail.id.slice(0, 8)}...
+                  </span>
+                </div>
+                <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mt-1">
+                  Scheduled for{" "}
+                  {new Date(appointmentDetail.start_at).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}{" "}
+                  &bull;{" "}
+                  {new Date(appointmentDetail.start_at).toLocaleDateString("en-US", {
+                    weekday: "long",
+                    month: "short",
+                    day: "numeric",
+                  })}
+                </div>
+              </div>
+
+              {/* Status Action Workflow Buttons */}
+              {canStatus && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {appointmentDetail.status === "confirmed" && (
+                    <>
+                      <Button
+                        size="sm"
+                        onClick={() => handleStatusTransition("checked_in", "Client arrived at salon counter")}
+                        className="bg-purple-600 hover:bg-purple-700 text-white text-xs gap-1.5"
+                      >
+                        <User className="w-3.5 h-3.5" />
+                        Check In
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleStatusTransition("no_show", "Client failed to show up")}
+                        className="text-rose-600 border-rose-300 hover:bg-rose-50 text-xs gap-1"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        No Show
+                      </Button>
+                    </>
+                  )}
+
+                  {appointmentDetail.status === "checked_in" && (
+                    <Button
+                      size="sm"
+                      onClick={() => handleStatusTransition("in_service", "Stylist began treatment")}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs gap-1.5 animate-pulse"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Start Service
+                    </Button>
+                  )}
+
+                  {appointmentDetail.status === "in_service" && (
+                    <Button
+                      size="sm"
+                      onClick={() => handleStatusTransition("completed", "Treatment completed")}
+                      className="bg-zinc-800 hover:bg-zinc-900 text-white text-xs gap-1.5"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      Complete Service
+                    </Button>
+                  )}
+
+                  {appointmentDetail.status === "pending_payment" && (
+                    <Button
+                      size="sm"
+                      onClick={() => handleStatusTransition("confirmed", "Advance payment received or waived")}
+                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs gap-1.5"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Confirm Booking
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Client Info & Allergies Alert */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-800/40">
+                <span className="text-xs font-semibold text-zinc-500 uppercase">Client Information</span>
+                <div className="text-base font-bold text-zinc-900 dark:text-zinc-100 mt-1">
+                  {appointmentDetail.customer_name || "Guest Client"}
+                </div>
+                <div className="text-xs text-zinc-600 dark:text-zinc-300 flex items-center gap-2 mt-1">
+                  <Phone className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{appointmentDetail.customer_phone || "No phone registered"}</span>
+                  {appointmentDetail.customer_phone && (
+                    <a
+                      href={`https://wa.me/${appointmentDetail.customer_phone.replace("+", "")}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-emerald-600 hover:underline flex items-center gap-0.5 font-medium"
+                    >
+                      WhatsApp <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="text-xs text-zinc-500 mt-1">
+                  Source: <span className="font-medium uppercase">{appointmentDetail.source}</span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-800/40">
+                <span className="text-xs font-semibold text-zinc-500 uppercase">Financial Summary</span>
+                <div className="grid grid-cols-2 gap-2 mt-1 text-xs">
+                  <div>
+                    <span className="text-zinc-500">Grand Total:</span>
+                    <div className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      ₹{appointmentDetail.grand_total}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Advance Paid:</span>
+                    <div className="text-sm font-bold text-emerald-600">
+                      ₹{appointmentDetail.advance_paid}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Balance Due:</span>
+                    <div className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      ₹{appointmentDetail.balance_due}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Required Adv:</span>
+                    <div className="text-sm font-semibold text-amber-600">
+                      ₹{appointmentDetail.advance_required}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Service Lines Breakdown */}
+            <div>
+              <h4 className="text-xs font-semibold text-zinc-500 uppercase mb-2">Booked Service Lines</h4>
+              <div className="border border-zinc-200 dark:border-zinc-800 rounded-lg overflow-hidden divide-y divide-zinc-200 dark:divide-zinc-800">
+                {appointmentDetail.services.map((svc) => (
+                  <div key={svc.id} className="p-3 flex items-center justify-between text-xs">
+                    <div>
+                      <div className="font-semibold text-zinc-900 dark:text-zinc-100 text-sm">
+                        {svc.service_name}
+                      </div>
+                      <div className="text-zinc-500 flex items-center gap-2 mt-0.5">
+                        <span>Stylist: <strong>{svc.staff_name}</strong></span>
+                        <span>&bull;</span>
+                        <span>Duration: {svc.duration_min} min</span>
+                        {svc.buffer_after_min > 0 && (
+                          <span className="text-zinc-400">+{svc.buffer_after_min}m buffer</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-bold text-zinc-900 dark:text-zinc-100 text-sm">₹{svc.price}</div>
+                      <Badge variant="muted" className="text-[10px] uppercase">
+                        {svc.status}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Client Notes */}
+            {appointmentDetail.notes && (
+              <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-800 text-xs">
+                <span className="font-semibold text-zinc-700 dark:text-zinc-300 block mb-1">Visit Notes:</span>
+                <p className="text-zinc-600 dark:text-zinc-400">{appointmentDetail.notes}</p>
+              </div>
+            )}
+
+            {/* Audit History Timeline */}
+            <div>
+              <h4 className="text-xs font-semibold text-zinc-500 uppercase mb-2 flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5" />
+                Audit Trail & Status History
+              </h4>
+              <div className="max-h-40 overflow-y-auto space-y-2 border border-zinc-200 dark:border-zinc-800 rounded-lg p-3 text-xs bg-zinc-50/50 dark:bg-zinc-800/30">
+                {appointmentDetail.status_history.map((h) => (
+                  <div key={h.id} className="flex items-start justify-between border-b border-zinc-100 dark:border-zinc-800/60 pb-1.5 last:border-0">
+                    <div>
+                      <span className="font-semibold uppercase text-zinc-800 dark:text-zinc-200">
+                        {h.from_status ? `${h.from_status} → ${h.to_status}` : `Initial: ${h.to_status}`}
+                      </span>
+                      {h.reason && <p className="text-zinc-500 mt-0.5">{h.reason}</p>}
+                    </div>
+                    <div className="text-right text-[11px] text-zinc-400">
+                      {new Date(h.created_at).toLocaleString([], {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Modal Bottom Operational Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                {canWrite && !["completed", "cancelled", "no_show"].includes(appointmentDetail.status) && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setRescheduleForm({
+                          newDate: selectedDate,
+                          newTime: "11:00",
+                          newStaffId: appointmentDetail.primary_staff_id || "",
+                          reason: "",
+                        });
+                        setRescheduleModalOpen(true);
+                      }}
+                      className="text-xs gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reschedule
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setCancelReason("Client requested cancellation");
+                        setCancelModalOpen(true);
+                      }}
+                      className="text-rose-600 border-rose-300 hover:bg-rose-50 text-xs gap-1.5"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Cancel Visit
+                    </Button>
+                  </>
+                )}
+              </div>
+
+              <Button variant="outline" size="sm" onClick={() => setDetailModalOpen(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
+      {/* ==================================================================== */}
+      {/* 6. NEW APPOINTMENT BOOKING MODAL */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={bookingModalOpen}
+        onClose={() => setBookingModalOpen(false)}
+        title="Create Salon Appointment"
+        description="Book a new client or walk-in. Slots are protected by database conflict constraints."
+        className="max-w-xl"
+      >
+        <form onSubmit={handleCreateBooking} className="space-y-4">
+          {/* Branch & Source */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Branch</label>
+              <input
+                type="text"
+                disabled
+                value={currentBranch?.name || "Active Salon"}
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 px-3 py-2 text-zinc-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Booking Source</label>
+              <select
+                value={bookingForm.source}
+                onChange={(e) => setBookingForm({ ...bookingForm, source: e.target.value })}
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-800 dark:text-zinc-200"
+              >
+                <option value="dashboard">Front Counter / Phone</option>
+                <option value="walk_in">Walk-in Client</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Customer Selection or Inline Quick Add */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">Client</label>
+              <button
+                type="button"
+                onClick={() => setBookingForm({ ...bookingForm, newCustomer: !bookingForm.newCustomer })}
+                className="text-xs text-brand-600 hover:underline font-medium"
+              >
+                {bookingForm.newCustomer ? "Pick Existing Client" : "+ New Client"}
+              </button>
+            </div>
+
+            {bookingForm.newCustomer ? (
+              <div className="grid grid-cols-2 gap-2 p-3 rounded-lg border border-brand-500/30 bg-brand-500/5">
+                <div>
+                  <input
+                    type="text"
+                    placeholder="Full Name *"
+                    required
+                    value={bookingForm.newCustomerName}
+                    onChange={(e) => setBookingForm({ ...bookingForm, newCustomerName: e.target.value })}
+                    className="w-full text-xs rounded border border-zinc-300 dark:border-zinc-700 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <input
+                    type="tel"
+                    placeholder="Phone (+91...) *"
+                    required
+                    value={bookingForm.newCustomerPhone}
+                    onChange={(e) => setBookingForm({ ...bookingForm, newCustomerPhone: e.target.value })}
+                    className="w-full text-xs rounded border border-zinc-300 dark:border-zinc-700 px-2.5 py-1.5"
+                  />
+                </div>
+              </div>
+            ) : (
+              <select
+                value={bookingForm.customerId}
+                onChange={(e) => setBookingForm({ ...bookingForm, customerId: e.target.value })}
+                required
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-800 dark:text-zinc-200"
+              >
+                <option value="">Select Existing Customer...</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.full_name} ({c.phone_e164}) {c.is_sensitive ? "⚠️ Sensitive" : ""}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* Service & Stylist */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Service *</label>
+              <select
+                value={bookingForm.serviceId}
+                onChange={(e) => setBookingForm({ ...bookingForm, serviceId: e.target.value })}
+                required
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-800 dark:text-zinc-200"
+              >
+                <option value="">Select Service...</option>
+                {catalogServices.map((cs) => (
+                  <option key={cs.service_id} value={cs.service_id}>
+                    {cs.service.name} ({cs.duration_min}m - ₹{cs.base_price})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Stylist *</label>
+              <select
+                value={bookingForm.staffId}
+                onChange={(e) => setBookingForm({ ...bookingForm, staffId: e.target.value })}
+                required
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-800 dark:text-zinc-200"
+              >
+                <option value="">Select Stylist...</option>
+                {staffList.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.display_name} ({st.designation || "Stylist"})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Date & Time */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Date</label>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                required
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Start Time</label>
+              <select
+                value={bookingForm.timeSlot}
+                onChange={(e) => setBookingForm({ ...bookingForm, timeSlot: e.target.value })}
+                className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+              >
+                {timeSlots.map((ts) => (
+                  <option key={ts} value={ts}>
+                    {ts}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Notes & Sensitive scalp flag */}
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Notes</label>
+            <input
+              type="text"
+              placeholder="e.g. Needs consultation, prefer senior staff"
+              value={bookingForm.notes}
+              onChange={(e) => setBookingForm({ ...bookingForm, notes: e.target.value })}
+              className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
+            <input
+              type="checkbox"
+              id="override"
+              checked={bookingForm.overrideRestrictions}
+              onChange={(e) => setBookingForm({ ...bookingForm, overrideRestrictions: e.target.checked })}
+              className="rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
+            />
+            <label htmlFor="override" className="text-xs text-zinc-600 dark:text-zinc-400">
+              Override notice boundaries (Manager emergency walk-in exception)
+            </label>
+          </div>
+
+          {/* Modal Actions */}
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBookingModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={isBookingSubmitting}
+              className="bg-brand-600 hover:bg-brand-700 text-white"
+            >
+              {isBookingSubmitting ? "Reserving..." : "Confirm Booking"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* ==================================================================== */}
+      {/* 7. RESCHEDULE MODAL */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={rescheduleModalOpen}
+        onClose={() => setRescheduleModalOpen(false)}
+        title="Reschedule Appointment"
+        description="Shift booking date/time or assign to another stylist. Slot conflicts are automatically checked."
+        className="max-w-md"
+      >
+        <form onSubmit={handleReschedule} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">New Date</label>
+            <input
+              type="date"
+              value={rescheduleForm.newDate}
+              onChange={(e) => setRescheduleForm({ ...rescheduleForm, newDate: e.target.value })}
+              required
+              className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">New Start Time</label>
+            <select
+              value={rescheduleForm.newTime}
+              onChange={(e) => setRescheduleForm({ ...rescheduleForm, newTime: e.target.value })}
+              className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            >
+              {timeSlots.map((ts) => (
+                <option key={ts} value={ts}>
+                  {ts}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Reassign Stylist (Optional)</label>
+            <select
+              value={rescheduleForm.newStaffId}
+              onChange={(e) => setRescheduleForm({ ...rescheduleForm, newStaffId: e.target.value })}
+              className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            >
+              <option value="">Keep Assigned Stylist</option>
+              {staffList.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.display_name} ({st.designation || "Stylist"})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">Reason for Reschedule *</label>
+            <input
+              type="text"
+              placeholder="e.g. Client requested 2 hours later"
+              value={rescheduleForm.reason}
+              onChange={(e) => setRescheduleForm({ ...rescheduleForm, reason: e.target.value })}
+              required
+              className="w-full text-xs rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+            <Button type="button" variant="outline" size="sm" onClick={() => setRescheduleModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={isRescheduleSubmitting}
+              className="bg-brand-600 hover:bg-brand-700 text-white"
+            >
+              {isRescheduleSubmitting ? "Shifting..." : "Confirm Reschedule"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* ==================================================================== */}
+      {/* 8. CANCEL CONFIRMATION DIALOG */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={cancelModalOpen}
+        onClose={() => setCancelModalOpen(false)}
+        title="Cancel Appointment"
+        description="Are you sure you want to cancel this visit? This will release the stylist's time slot so other clients can book it."
+        className="max-w-md"
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Cancellation Reason *
+            </label>
+            <input
+              type="text"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              required
+              className="w-full text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+            <Button variant="outline" size="sm" onClick={() => setCancelModalOpen(false)}>
+              Keep Booking
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={handleCancelAppointment}
+              disabled={isCancelSubmitting}
+            >
+              {isCancelSubmitting ? "Cancelling..." : "Yes, Cancel Visit"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    </div>
   );
 }

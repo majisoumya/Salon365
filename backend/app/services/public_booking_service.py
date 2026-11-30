@@ -1,0 +1,432 @@
+"""Public Customer Self-Booking Service.
+
+Handles:
+- Customer profile lookup or automatic inline enrollment via E.164 phone
+- Automatic stylist resolution when 'Any Available Stylist' is selected
+- Server-side price recalculation and advance deposit evaluation
+- Database GiST exclusion constraint enforcement (zero double booking)
+- iCalendar (.ics) generation for calendar integration
+"""
+
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import List, Optional, Tuple
+from zoneinfo import ZoneInfo
+import asyncpg
+from fastapi import status
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.errors import AppException, NotFoundError, SlotUnavailableError
+from app.models.appointment import (
+    Appointment,
+    AppointmentService as DBAppointmentService,
+    AppointmentStatusHistory,
+)
+from app.models.catalog import BranchService, Service
+from app.models.customer import Customer, CustomerPreference
+from app.models.staff import Staff, StaffService
+from app.models.tenancy import Branch
+from app.schemas.public_booking import PublicBookingCreate, PublicBookingResponse
+
+logger = logging.getLogger(__name__)
+
+
+def generate_ics(
+    summary: str,
+    description: str,
+    location: str,
+    start_dt: datetime,
+    end_dt: datetime,
+    uid: str,
+) -> str:
+    """Generates standard iCalendar (RFC 5545) VCALENDAR string for Apple/Google Calendar."""
+    fmt = "%Y%m%dT%H%M%SZ"
+    s_utc = start_dt.astimezone(timezone.utc).strftime(fmt)
+    e_utc = end_dt.astimezone(timezone.utc).strftime(fmt)
+    now_utc = datetime.now(timezone.utc).strftime(fmt)
+
+    clean_summary = summary.replace("\n", " ").strip()
+    clean_desc = description.replace("\n", "\\n").strip()
+    clean_loc = location.replace("\n", ", ").strip()
+
+    return (
+        "BEGIN:VCALENDAR\r\n"
+        "VERSION:2.0\r\n"
+        "PRODID:-//Salon360//Online Booking System//EN\r\n"
+        "CALSCALE:GREGORIAN\r\n"
+        "METHOD:PUBLISH\r\n"
+        "BEGIN:VEVENT\r\n"
+        f"UID:{uid}@salon360.app\r\n"
+        f"DTSTAMP:{now_utc}\r\n"
+        f"DTSTART:{s_utc}\r\n"
+        f"DTEND:{e_utc}\r\n"
+        f"SUMMARY:{clean_summary}\r\n"
+        f"DESCRIPTION:{clean_desc}\r\n"
+        f"LOCATION:{clean_loc}\r\n"
+        "STATUS:CONFIRMED\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+
+
+class PublicBookingService:
+    """Public customer booking orchestration with strict validation and concurrency safety."""
+
+    @staticmethod
+    async def create_booking(
+        db: AsyncSession,
+        data: PublicBookingCreate,
+    ) -> PublicBookingResponse:
+        """
+        Processes self-service booking from web widget or WhatsApp webview.
+        Enforces GiST exclusion constraint and avoids false payment labeling.
+        """
+        now_utc = datetime.now(timezone.utc)
+
+        # 1. Fetch & Validate Branch
+        branch_res = await db.execute(
+            select(Branch).where(Branch.id == data.branch_id, Branch.is_active == True)
+        )
+        branch = branch_res.scalar_one_or_none()
+        if not branch:
+            raise NotFoundError(f"Salon branch '{data.branch_id}' not found or inactive.")
+
+        organization_id = branch.organization_id
+        try:
+            tz = ZoneInfo(branch.timezone or "Asia/Kolkata")
+        except Exception:
+            tz = ZoneInfo("Asia/Kolkata")
+
+        # 2. Idempotency check
+        if data.idempotency_key:
+            idem_res = await db.execute(
+                select(Appointment)
+                .options(
+                    selectinload(Appointment.customer),
+                    selectinload(Appointment.branch),
+                    selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+                    selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
+                )
+                .where(
+                    Appointment.organization_id == organization_id,
+                    Appointment.idempotency_key == data.idempotency_key,
+                )
+            )
+            existing_app = idem_res.scalar_one_or_none()
+            if existing_app:
+                return PublicBookingService._build_response(existing_app, tz)
+
+        # 3. Customer Inline Resolution / Registration
+        cust_res = await db.execute(
+            select(Customer)
+            .options(selectinload(Customer.preferences))
+            .where(
+                Customer.organization_id == organization_id,
+                Customer.phone_e164 == data.phone,
+                Customer.deleted_at.is_(None),
+            )
+        )
+        customer = cust_res.scalar_one_or_none()
+
+        if customer:
+            # Update customer details
+            customer.full_name = data.full_name.strip()
+            if data.email and not customer.email:
+                customer.email = data.email.strip().lower()
+            if data.marketing_opt_in and not customer.marketing_opt_in:
+                customer.marketing_opt_in = True
+                customer.marketing_opt_in_at = now_utc
+            customer.whatsapp_opt_in = data.whatsapp_opt_in
+
+            if data.is_sensitive:
+                if customer.preferences:
+                    customer.preferences.is_sensitive = True
+                    if data.allergies_sensitivities:
+                        customer.preferences.allergies_sensitivities = data.allergies_sensitivities.strip()
+                else:
+                    pref = CustomerPreference(
+                        customer_id=customer.id,
+                        is_sensitive=True,
+                        allergies_sensitivities=data.allergies_sensitivities.strip() if data.allergies_sensitivities else None,
+                    )
+                    db.add(pref)
+        else:
+            # Register new customer inline
+            customer = Customer(
+                organization_id=organization_id,
+                full_name=data.full_name.strip(),
+                phone_e164=data.phone,
+                email=data.email.strip().lower() if data.email else None,
+                source="web",
+                marketing_opt_in=data.marketing_opt_in,
+                marketing_opt_in_at=now_utc if data.marketing_opt_in else None,
+                whatsapp_opt_in=data.whatsapp_opt_in,
+                preferred_branch_id=branch.id,
+            )
+            db.add(customer)
+            await db.flush()
+
+            if data.is_sensitive:
+                pref = CustomerPreference(
+                    customer_id=customer.id,
+                    is_sensitive=True,
+                    allergies_sensitivities=data.allergies_sensitivities.strip() if data.allergies_sensitivities else None,
+                )
+                db.add(pref)
+
+        # 4. Service Lines, Staff Assignment & Price Recalculation
+        subtotal = Decimal("0.00")
+        advance_required = Decimal("0.00")
+        earliest_start: Optional[datetime] = None
+        latest_end: Optional[datetime] = None
+        db_services_to_insert: List[DBAppointmentService] = []
+
+        for item in data.services:
+            bs_res = await db.execute(
+                select(BranchService)
+                .options(selectinload(BranchService.service))
+                .where(
+                    BranchService.branch_id == data.branch_id,
+                    BranchService.service_id == item.service_id,
+                    BranchService.is_active == True,
+                )
+            )
+            bs = bs_res.scalar_one_or_none()
+            if not bs or not bs.service.is_active:
+                raise NotFoundError(f"Service with ID '{item.service_id}' is not available at this salon.")
+
+            # Resolve staff
+            chosen_staff_id = item.staff_id
+            if not chosen_staff_id:
+                # "Any Available Stylist" selected: query eligible staff for this service
+                eligible_res = await db.execute(
+                    select(Staff)
+                    .join(StaffService, StaffService.staff_id == Staff.id)
+                    .where(
+                        Staff.branch_id == data.branch_id,
+                        Staff.is_active == True,
+                        Staff.is_bookable == True,
+                        StaffService.branch_service_id == bs.id,
+                    )
+                )
+                eligible_staff = eligible_res.scalars().all()
+                if not eligible_staff:
+                    raise AppException(
+                        "NO_STAFF",
+                        f"No stylist available for service '{bs.service.name}'.",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+                chosen_staff_id = eligible_staff[0].id
+
+            # Verify staff bookability and assignment
+            staff_res = await db.execute(
+                select(Staff)
+                .join(StaffService, StaffService.staff_id == Staff.id)
+                .where(
+                    Staff.id == chosen_staff_id,
+                    Staff.branch_id == data.branch_id,
+                    Staff.is_active == True,
+                    Staff.is_bookable == True,
+                    StaffService.branch_service_id == bs.id,
+                )
+            )
+            staff_member = staff_res.scalar_one_or_none()
+            if not staff_member:
+                raise AppException(
+                    "STAFF_UNAVAILABLE",
+                    f"Selected stylist is not available for service '{bs.service.name}'.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            duration_min = bs.duration_min or bs.service.default_duration_min
+            line_price = bs.base_price or getattr(bs.service, "default_price", Decimal("0.00"))
+            buffer_before = bs.buffer_before_min or 0
+            buffer_after = bs.buffer_after_min or 0
+            ends_at = item.starts_at + timedelta(minutes=duration_min)
+
+            subtotal += line_price
+
+            # Advance Deposit Calculation based on branch policy
+            if bs.advance_type == "percent" and bs.advance_value > 0:
+                line_advance = (line_price * (bs.advance_value / Decimal("100"))).quantize(Decimal("0.01"))
+                advance_required += line_advance
+            elif bs.advance_type == "fixed" and bs.advance_value > 0:
+                advance_required += min(bs.advance_value, line_price)
+
+            if earliest_start is None or item.starts_at < earliest_start:
+                earliest_start = item.starts_at
+            if latest_end is None or ends_at > latest_end:
+                latest_end = ends_at
+
+            occupied_range = asyncpg.Range(
+                item.starts_at - timedelta(minutes=buffer_before),
+                ends_at + timedelta(minutes=buffer_after),
+                lower_inc=True,
+                upper_inc=False,
+            )
+
+            db_svc = DBAppointmentService(
+                branch_service_id=bs.id,
+                service_id=item.service_id,
+                staff_id=chosen_staff_id,
+                starts_at=item.starts_at,
+                ends_at=ends_at,
+                buffer_before_min=buffer_before,
+                buffer_after_min=buffer_after,
+                occupied=occupied_range,
+                price=line_price,
+                duration_min=duration_min,
+                status="booked",
+            )
+            db_services_to_insert.append(db_svc)
+
+        if not earliest_start or not latest_end:
+            raise AppException("INVALID_TIMES", "Could not calculate appointment start and end times.")
+
+        grand_total = subtotal
+        advance_paid = Decimal("0.00")  # Explicitly ZERO. Never falsely marked as paid!
+        balance_due = grand_total - advance_paid
+
+        # Status determination:
+        # If advance deposit is required, mark as 'pending_payment'
+        # If zero deposit required, mark as 'confirmed'
+        initial_status = "pending_payment" if advance_required > Decimal("0.00") else "confirmed"
+
+        # 5. Insert Appointment
+        appointment = Appointment(
+            organization_id=organization_id,
+            branch_id=data.branch_id,
+            customer_id=customer.id,
+            status=initial_status,
+            source="web",
+            start_at=earliest_start,
+            end_at=latest_end,
+            subtotal=subtotal,
+            grand_total=grand_total,
+            advance_required=advance_required,
+            advance_paid=advance_paid,
+            wallet_applied=Decimal("0.00"),
+            balance_due=balance_due,
+            pricing_snapshot={
+                "base_subtotal": str(subtotal),
+                "advance_required": str(advance_required),
+                "source": "web_portal",
+            },
+            cancellation_policy_snapshot={
+                "min_notice_hours": 2,
+                "allow_wallet_credit": True,
+            },
+            notes=data.notes.strip() if data.notes else None,
+            idempotency_key=data.idempotency_key,
+            version=1,
+        )
+        db.add(appointment)
+        await db.flush()
+
+        for s in db_services_to_insert:
+            s.appointment_id = appointment.id
+            db.add(s)
+
+        # Audit History
+        history = AppointmentStatusHistory(
+            appointment_id=appointment.id,
+            from_status=None,
+            to_status=initial_status,
+            changed_by_type="customer",
+            changed_by_id=None,
+            reason="Customer completed online booking on salon web portal.",
+        )
+        db.add(history)
+
+        customer.last_visit_at = latest_end
+
+        # 6. Commit with Concurrency Conflict Handling
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            err_str = str(exc).lower()
+            if "no_staff_overlap" in err_str or "exclusion" in err_str:
+                raise SlotUnavailableError(
+                    "The selected time slot was just booked by another client. Please select another time or stylist.",
+                    details={"branch_id": str(data.branch_id), "starts_at": earliest_start.isoformat()},
+                )
+            raise AppException("BOOKING_FAILED", "Failed to confirm online appointment.", details={"error": str(exc)})
+
+        # 7. Reload and Build Public Response
+        app_res = await db.execute(
+            select(Appointment)
+            .options(
+                selectinload(Appointment.customer),
+                selectinload(Appointment.branch),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
+            )
+            .where(Appointment.id == appointment.id)
+        )
+        loaded_app = app_res.scalar_one()
+        return PublicBookingService._build_response(loaded_app, tz)
+
+    @staticmethod
+    def _build_response(a: Appointment, tz: ZoneInfo) -> PublicBookingResponse:
+        short_ref = f"S360-{a.branch.code}-{str(a.id)[:8].upper()}"
+        primary_service = a.services[0] if a.services else None
+        service_name = primary_service.service.name if (primary_service and primary_service.service) else "Salon Service"
+        stylist_name = primary_service.staff.display_name if (primary_service and primary_service.staff) else "Assigned Stylist"
+        duration_min = sum(s.duration_min for s in a.services)
+
+        local_s = a.start_at.astimezone(tz)
+        local_e = a.end_at.astimezone(tz)
+
+        if a.advance_required > Decimal("0.00"):
+            status_label = "Pending Advance Deposit"
+            deposit_policy_note = (
+                f"An advance deposit of ₹{a.advance_required} is required to guarantee your slot. "
+                f"The remaining balance of ₹{a.balance_due} is payable at the salon counter."
+            )
+        else:
+            status_label = "Booking Confirmed"
+            deposit_policy_note = (
+                f"No advance payment required. Please pay the total amount of ₹{a.grand_total} at the salon counter."
+            )
+
+        addr_parts = [p for p in [getattr(a.branch, "address", None), getattr(a.branch, "city", None)] if p]
+        branch_addr_str = ", ".join(addr_parts) if addr_parts else (getattr(a.branch, "name", "Salon"))
+
+        ics_content = generate_ics(
+            summary=f"{service_name} at {a.branch.name}",
+            description=f"Stylist: {stylist_name}\nService: {service_name}\nStatus: {status_label}\n{deposit_policy_note}",
+            location=f"{a.branch.name}, {branch_addr_str}",
+            start_dt=a.start_at,
+            end_dt=a.end_at,
+            uid=str(a.id),
+        )
+
+        return PublicBookingResponse(
+            booking_reference=short_ref,
+            appointment_id=a.id,
+            status=a.status,
+            status_label=status_label,
+            branch_name=a.branch.name,
+            branch_address=branch_addr_str,
+            branch_phone=getattr(a.branch, "phone", None),
+            stylist_name=stylist_name,
+            service_name=service_name,
+            duration_min=duration_min,
+            start_at=a.start_at,
+            end_at=a.end_at,
+            local_start_time=local_s.strftime("%I:%M %p"),
+            local_end_time=local_e.strftime("%I:%M %p"),
+            local_date=local_s.strftime("%A, %d %B %Y"),
+            subtotal=a.subtotal,
+            advance_required=a.advance_required,
+            advance_paid=a.advance_paid,
+            balance_due=a.balance_due,
+            deposit_policy_note=deposit_policy_note,
+            calendar_ics=ics_content,
+        )

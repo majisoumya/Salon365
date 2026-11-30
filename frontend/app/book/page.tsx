@@ -1,0 +1,1318 @@
+"use client";
+
+import React, { useEffect, useState, useMemo, useCallback } from "react";
+import Link from "next/link";
+import {
+  Calendar,
+  Clock,
+  Scissors,
+  Sparkles,
+  User,
+  Phone,
+  Mail,
+  CheckCircle2,
+  AlertTriangle,
+  ArrowRight,
+  ArrowLeft,
+  Building2,
+  ShieldCheck,
+  Heart,
+  ChevronRight,
+  RefreshCw,
+  Download,
+  MessageCircle,
+  MapPin,
+  Check,
+  Copy,
+  Info,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Dialog } from "@/components/ui/dialog";
+
+// ============================================================================
+// TYPES
+// ============================================================================
+
+interface BranchOption {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  city: string;
+  phone: string;
+  timezone: string;
+  public_slug?: string;
+}
+
+interface ServiceItem {
+  id: string;
+  name: string;
+  description?: string | null;
+  category_id?: string | null;
+  category_name?: string | null;
+  duration_min: number;
+  base_price: string;
+  advance_type: string;
+  advance_value: string;
+}
+
+interface StaffOption {
+  staff_id: string;
+  display_name: string;
+  designation: string;
+  photo_url?: string | null;
+}
+
+interface AvailableSlot {
+  start_at: string;
+  end_at: string;
+  local_start_time: string;
+  local_end_time: string;
+  staff_id: string;
+  staff_name: string;
+  service_id: string;
+  service_name: string;
+  duration_min: number;
+  price: string;
+}
+
+interface BookingConfirmation {
+  booking_reference: string;
+  appointment_id: string;
+  status: string;
+  status_label: string;
+  branch_name: string;
+  branch_address: string;
+  branch_phone: string;
+  stylist_name: string;
+  service_name: string;
+  duration_min: number;
+  start_at: string;
+  end_at: string;
+  local_start_time: string;
+  local_end_time: string;
+  local_date: string;
+  subtotal: string;
+  advance_required: string;
+  advance_paid: string;
+  balance_due: string;
+  deposit_policy_note: string;
+  calendar_ics: string;
+}
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
+
+export default function CustomerBookingPage() {
+  // Step State: 1 = Services, 2 = Stylist & Slot, 3 = Client Details, 4 = Review, 5 = Confirmed
+  const [currentStep, setCurrentStep] = useState<number>(1);
+
+  // Data State
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<string>("");
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("all");
+  const [serviceSearch, setServiceSearch] = useState<string>("");
+
+  // Selected Service & Stylist
+  const [selectedService, setSelectedService] = useState<ServiceItem | null>(null);
+  const [staffList, setStaffList] = useState<StaffOption[]>([]);
+  const [selectedStaffId, setSelectedStaffId] = useState<string>("any");
+
+  // Date & Availability
+  const [selectedDate, setSelectedDate] = useState<string>("");
+  const [slots, setSlots] = useState<AvailableSlot[]>([]);
+  const [isLoadingSlots, setIsLoadingSlots] = useState<boolean>(false);
+  const [selectedSlot, setSelectedSlot] = useState<AvailableSlot | null>(null);
+
+  // Temporary Slot Hold
+  const [activeHoldId, setActiveHoldId] = useState<string | null>(null);
+  const [holdExpiresAt, setHoldExpiresAt] = useState<Date | null>(null);
+  const [holdSecondsRemaining, setHoldSecondsRemaining] = useState<number>(0);
+
+  // Client Details Form
+  const [clientForm, setClientForm] = useState({
+    fullName: "",
+    phone: "",
+    email: "",
+    isSensitive: false,
+    allergies: "",
+    notes: "",
+    whatsappConsent: true,
+    marketingConsent: false,
+  });
+
+  // Submission & Confirmation State
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(null);
+  const [isCopied, setIsCopied] = useState<boolean>(false);
+
+  // Loading States
+  const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(true);
+
+  // --------------------------------------------------------------------------
+  // 1. INITIAL LOAD: Branches & Catalog
+  // --------------------------------------------------------------------------
+  useEffect(() => {
+    async function loadInitialData() {
+      setIsLoadingInitial(true);
+      try {
+        // Fetch active branches
+        const resBranches = await fetch(`${API_BASE_URL}/public/branches`);
+        if (resBranches.ok) {
+          const branchData: BranchOption[] = await resBranches.json();
+          setBranches(branchData);
+          if (branchData.length > 0) {
+            setSelectedBranchId(branchData[0].id);
+          }
+        }
+
+        // Set default date to today or tomorrow
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        setSelectedDate(tomorrow.toISOString().split("T")[0]);
+      } catch (err) {
+        console.error("Failed to load initial booking data", err);
+      } finally {
+        setIsLoadingInitial(false);
+      }
+    }
+    loadInitialData();
+  }, []);
+
+  // When selectedBranchId changes, load its catalog and staff
+  useEffect(() => {
+    if (!selectedBranchId) return;
+
+    async function loadBranchCatalog() {
+      try {
+        // Load catalog for this branch
+        const resCat = await fetch(`${API_BASE_URL}/public/branches/${selectedBranchId}/catalog`);
+        if (resCat.ok) {
+          const catData = await resCat.json();
+          const parsedCategories: { id: string; name: string }[] = [];
+          const allServices: ServiceItem[] = [];
+
+          if (catData.categories) {
+            catData.categories.forEach((c: any) => {
+              parsedCategories.push({ id: c.id, name: c.name });
+              if (c.services) {
+                c.services.forEach((s: any) => {
+                  allServices.push({
+                    id: s.service_id,
+                    name: s.name,
+                    description: s.description,
+                    category_id: c.id,
+                    category_name: c.name,
+                    duration_min: s.duration_min,
+                    base_price: s.price,
+                    advance_type: s.advance_type || "none",
+                    advance_value: s.advance_value || "0.00",
+                  });
+                });
+              }
+            });
+          }
+          setCategories(parsedCategories);
+          setServices(allServices);
+        }
+
+        // Load bookable staff for this branch
+        const resStaff = await fetch(`${API_BASE_URL}/public/branches/${selectedBranchId}/staff`);
+        if (resStaff.ok) {
+          const staffData = await resStaff.json();
+          setStaffList(staffData);
+        }
+      } catch (err) {
+        console.error("Error loading branch details", err);
+      }
+    }
+    loadBranchCatalog();
+  }, [selectedBranchId]);
+
+  // --------------------------------------------------------------------------
+  // 2. AVAILABILITY ENGINE QUERY
+  // --------------------------------------------------------------------------
+  const fetchAvailability = useCallback(async () => {
+    if (!selectedBranchId || !selectedService || !selectedDate) return;
+
+    setIsLoadingSlots(true);
+    setConflictError(null);
+    try {
+      const queryParams = new URLSearchParams({
+        branch_id: selectedBranchId,
+        service_id: selectedService.id,
+        date: selectedDate,
+        slot_interval_min: "15",
+        min_notice_minutes: "30",
+      });
+
+      if (selectedStaffId !== "any") {
+        queryParams.set("staff_id", selectedStaffId);
+      }
+
+      const res = await fetch(`${API_BASE_URL}/availability?${queryParams.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        setSlots(data.slots || []);
+      } else {
+        setSlots([]);
+      }
+    } catch (err) {
+      console.error("Failed to query availability engine", err);
+      setSlots([]);
+    } finally {
+      setIsLoadingSlots(false);
+    }
+  }, [selectedBranchId, selectedService, selectedDate, selectedStaffId]);
+
+  useEffect(() => {
+    if (currentStep === 2) {
+      fetchAvailability();
+    }
+  }, [currentStep, fetchAvailability]);
+
+  // --------------------------------------------------------------------------
+  // 3. TEMPORARY SLOT HOLD (8-MINUTE COUNTDOWN)
+  // --------------------------------------------------------------------------
+  const handleSelectSlot = async (slot: AvailableSlot) => {
+    setSelectedSlot(slot);
+
+    // Acquire slot hold on server to pre-lock slot
+    try {
+      const holdRes = await fetch(`${API_BASE_URL}/availability/holds`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          branch_id: selectedBranchId,
+          service_id: selectedService!.id,
+          staff_id: slot.staff_id,
+          starts_at: slot.start_at,
+          duration_min: slot.duration_min,
+          hold_duration_minutes: 8,
+        }),
+      });
+
+      if (holdRes.ok) {
+        const holdData = await holdRes.json();
+        setActiveHoldId(holdData.hold_id);
+        const exp = new Date(holdData.expires_at);
+        setHoldExpiresAt(exp);
+      } else if (holdRes.status === 409) {
+        // Slot is already held or booked!
+        setConflictError("This slot was just selected by another client. Please choose another time.");
+        fetchAvailability();
+      }
+    } catch (err) {
+      console.error("Hold acquisition error", err);
+    }
+  };
+
+  // Hold Timer Effect
+  useEffect(() => {
+    if (!holdExpiresAt) return;
+
+    const interval = setInterval(() => {
+      const diffSec = Math.floor((holdExpiresAt.getTime() - new Date().getTime()) / 1000);
+      if (diffSec <= 0) {
+        setHoldSecondsRemaining(0);
+        setHoldExpiresAt(null);
+        setActiveHoldId(null);
+        clearInterval(interval);
+      } else {
+        setHoldSecondsRemaining(diffSec);
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [holdExpiresAt]);
+
+  const formatCountdown = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+  };
+
+  // --------------------------------------------------------------------------
+  // 4. SUBMIT BOOKING
+  // --------------------------------------------------------------------------
+  const handleSubmitBooking = async () => {
+    if (!selectedBranchId || !selectedService || !selectedSlot) return;
+
+    if (!clientForm.fullName.trim() || clientForm.fullName.length < 2) {
+      alert("Please provide your full name.");
+      return;
+    }
+    if (!clientForm.phone.trim()) {
+      alert("Please provide a valid contact number.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setConflictError(null);
+
+    try {
+      const payload = {
+        branch_id: selectedBranchId,
+        full_name: clientForm.fullName.trim(),
+        phone: clientForm.phone.trim(),
+        email: clientForm.email.trim() || null,
+        services: [
+          {
+            service_id: selectedService.id,
+            staff_id: selectedSlot.staff_id,
+            starts_at: selectedSlot.start_at,
+          },
+        ],
+        notes: clientForm.notes.trim() || null,
+        is_sensitive: clientForm.isSensitive,
+        allergies_sensitivities: clientForm.isSensitive ? clientForm.allergies.trim() || null : null,
+        marketing_opt_in: clientForm.marketingConsent,
+        whatsapp_opt_in: clientForm.whatsappConsent,
+      };
+
+      const res = await fetch(`${API_BASE_URL}/public/bookings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.status === 201) {
+        const conf: BookingConfirmation = await res.json();
+        setConfirmation(conf);
+        setCurrentStep(5); // Go to confirmed screen
+      } else if (res.status === 409) {
+        // GiST Exclusion Conflict (Stale Slot)
+        setConflictError(
+          "We apologize! The stylist's slot was just booked by another client during your reservation. Please choose another time."
+        );
+        setCurrentStep(2); // Send back to slot selection
+        fetchAvailability();
+      } else {
+        const err = await res.json().catch(() => null);
+        alert(err?.detail || err?.error?.message || "Failed to book appointment. Please check your details.");
+      }
+    } catch (err) {
+      alert("Network error while submitting your booking. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // 5. DOWNLOAD .ICS CALENDAR
+  // --------------------------------------------------------------------------
+  const handleDownloadIcs = () => {
+    if (!confirmation) return;
+    const blob = new Blob([confirmation.calendar_ics], { type: "text/calendar;charset=utf-8" });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `salon360-appointment-${confirmation.booking_reference}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  // Filtered Services List
+  const filteredServices = useMemo(() => {
+    return services.filter((s) => {
+      if (selectedCategoryId !== "all" && s.category_id !== selectedCategoryId) return false;
+      if (serviceSearch.trim()) {
+        const q = serviceSearch.toLowerCase();
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (s.description && s.description.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [services, selectedCategoryId, serviceSearch]);
+
+  // Next 14 days date strip generator
+  const availableDates = useMemo(() => {
+    const list = [];
+    const today = new Date();
+    for (let i = 0; i < 14; i++) {
+      const d = new Date();
+      d.setDate(today.getDate() + i);
+      const iso = d.toISOString().split("T")[0];
+      const weekday = d.toLocaleDateString("en-IN", { weekday: "short" });
+      const dayNum = d.getDate();
+      const month = d.toLocaleDateString("en-IN", { month: "short" });
+      list.push({ iso, weekday, dayNum, month, isToday: i === 0 });
+    }
+    return list;
+  }, []);
+
+  const activeBranch = branches.find((b) => b.id === selectedBranchId) || branches[0];
+
+  // ============================================================================
+  // RENDER
+  // ============================================================================
+
+  return (
+    <div className="min-h-screen bg-background text-foreground flex flex-col">
+      {/* Top Luxury Header */}
+      <header className="border-b border-border bg-card/80 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-primary text-primary-foreground font-black flex items-center justify-center text-xs shadow-subtle">
+              S360
+            </div>
+            <div>
+              <span className="font-extrabold tracking-tight text-sm text-foreground">
+                {activeBranch ? activeBranch.name : "Salon360"}
+              </span>
+              <p className="text-[10px] text-muted-foreground">Self-Service Appointment Booking</p>
+            </div>
+          </Link>
+
+          {/* Branch Selector Pill if multiple branches exist */}
+          {branches.length > 1 && currentStep < 5 && (
+            <div className="flex items-center gap-1.5 bg-muted/60 px-2.5 py-1 rounded-full border border-border text-xs">
+              <Building2 className="w-3.5 h-3.5 text-muted-foreground" />
+              <select
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-foreground outline-none cursor-pointer"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Active Hold Countdown Badge */}
+          {holdSecondsRemaining > 0 && currentStep >= 2 && currentStep < 5 && (
+            <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 px-2.5 py-1 rounded-full text-xs font-bold animate-pulse">
+              <Clock className="w-3.5 h-3.5 text-amber-500" />
+              <span>Slot held for {formatCountdown(holdSecondsRemaining)}</span>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="flex-1 max-w-4xl mx-auto w-full px-4 py-6 md:py-8 space-y-6">
+        {/* Step Progress Bar (Steps 1 to 4) */}
+        {currentStep < 5 && (
+          <div className="flex items-center justify-between text-xs font-semibold px-2">
+            <div
+              className={`flex items-center gap-1.5 ${
+                currentStep >= 1 ? "text-primary font-bold" : "text-muted-foreground"
+              }`}
+            >
+              <div
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] ${
+                  currentStep >= 1 ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                }`}
+              >
+                1
+              </div>
+              <span className="hidden sm:inline">Choose Service</span>
+            </div>
+            <div className="w-8 sm:w-16 h-0.5 bg-border" />
+
+            <div
+              className={`flex items-center gap-1.5 ${
+                currentStep >= 2 ? "text-primary font-bold" : "text-muted-foreground"
+              }`}
+            >
+              <div
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] ${
+                  currentStep >= 2 ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                }`}
+              >
+                2
+              </div>
+              <span className="hidden sm:inline">Date & Stylist</span>
+            </div>
+            <div className="w-8 sm:w-16 h-0.5 bg-border" />
+
+            <div
+              className={`flex items-center gap-1.5 ${
+                currentStep >= 3 ? "text-primary font-bold" : "text-muted-foreground"
+              }`}
+            >
+              <div
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] ${
+                  currentStep >= 3 ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                }`}
+              >
+                3
+              </div>
+              <span className="hidden sm:inline">Your Details</span>
+            </div>
+            <div className="w-8 sm:w-16 h-0.5 bg-border" />
+
+            <div
+              className={`flex items-center gap-1.5 ${
+                currentStep >= 4 ? "text-primary font-bold" : "text-muted-foreground"
+              }`}
+            >
+              <div
+                className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] ${
+                  currentStep >= 4 ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                }`}
+              >
+                4
+              </div>
+              <span className="hidden sm:inline">Confirm</span>
+            </div>
+          </div>
+        )}
+
+        {/* Conflict / Stale Slot Alert Banner */}
+        {conflictError && (
+          <div className="p-4 rounded-xl border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-3 animate-in fade-in">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-sm">Time Slot No Longer Available</p>
+              <p className="mt-0.5">{conflictError}</p>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* STEP 1: SERVICE BROWSER & SELECTION */}
+        {/* ==================================================================== */}
+        {currentStep === 1 && (
+          <div className="space-y-5 animate-in fade-in">
+            <div>
+              <h2 className="text-xl md:text-2xl font-black tracking-tight text-foreground">
+                Select Your Salon Treatment
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Browse professional salon services available at {activeBranch?.name || "our salon"}.
+              </p>
+            </div>
+
+            {/* Category Filter Pills & Search */}
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
+                <button
+                  onClick={() => setSelectedCategoryId("all")}
+                  className={`px-3 py-1.5 rounded-xl font-semibold whitespace-nowrap transition-all ${
+                    selectedCategoryId === "all"
+                      ? "bg-primary text-primary-foreground shadow-subtle"
+                      : "bg-muted/70 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  All Treatments
+                </button>
+                {categories.map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => setSelectedCategoryId(c.id)}
+                    className={`px-3 py-1.5 rounded-xl font-semibold whitespace-nowrap transition-all ${
+                      selectedCategoryId === c.id
+                        ? "bg-primary text-primary-foreground shadow-subtle"
+                        : "bg-muted/70 text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </div>
+
+              <div className="sm:w-64 shrink-0">
+                <Input
+                  placeholder="Search treatment..."
+                  value={serviceSearch}
+                  onChange={(e) => setServiceSearch(e.target.value)}
+                  className="text-xs h-9"
+                />
+              </div>
+            </div>
+
+            {/* Service Cards Grid */}
+            {filteredServices.length === 0 ? (
+              <div className="p-8 text-center border border-dashed border-border rounded-2xl bg-card/60">
+                <Scissors className="w-8 h-8 text-muted-foreground mx-auto mb-2 opacity-50" />
+                <p className="text-xs font-semibold text-foreground">No services found</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Try adjusting your search query or category filter.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {filteredServices.map((srv) => {
+                  const isSelected = selectedService?.id === srv.id;
+                  return (
+                    <div
+                      key={srv.id}
+                      onClick={() => setSelectedService(srv)}
+                      className={`p-4 rounded-2xl border transition-all cursor-pointer relative flex flex-col justify-between ${
+                        isSelected
+                          ? "border-primary bg-primary/5 shadow-elevation"
+                          : "border-border bg-card hover:border-primary/40 hover:shadow-subtle"
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="font-bold text-sm text-foreground">{srv.name}</h4>
+                          <span className="font-black text-sm text-foreground font-mono">
+                            ₹{srv.base_price}
+                          </span>
+                        </div>
+                        {srv.description && (
+                          <p className="text-xs text-muted-foreground mt-1 line-clamp-2 leading-relaxed">
+                            {srv.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between pt-3 mt-2 border-t border-border/60 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="flex items-center gap-1 text-[11px] text-muted-foreground font-medium">
+                            <Clock className="w-3 h-3 text-primary" />
+                            {srv.duration_min} mins
+                          </span>
+                          {srv.category_name && (
+                            <Badge variant="outline" className="text-[10px] py-0 px-1.5">
+                              {srv.category_name}
+                            </Badge>
+                          )}
+                        </div>
+
+                        <Button
+                          size="sm"
+                          variant={isSelected ? "primary" : "outline"}
+                          className="h-7 text-xs font-semibold"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedService(srv);
+                            setCurrentStep(2);
+                          }}
+                        >
+                          {isSelected ? "Selected ✓" : "Select"}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Bottom sticky tray when a service is selected */}
+            {selectedService && (
+              <div className="sticky bottom-4 p-3.5 rounded-2xl border border-primary/30 bg-card/95 backdrop-blur-md shadow-elevation flex items-center justify-between gap-3 animate-in slide-in-from-bottom-2">
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+                    Selected Treatment
+                  </span>
+                  <p className="font-bold text-sm text-foreground">
+                    {selectedService.name} • ₹{selectedService.base_price} ({selectedService.duration_min}m)
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  onClick={() => setCurrentStep(2)}
+                  className="gap-1.5 text-xs font-bold shrink-0"
+                >
+                  Choose Date & Time <ArrowRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* STEP 2: STYLIST, DATE & REAL-TIME AVAILABILITY */}
+        {/* ==================================================================== */}
+        {currentStep === 2 && selectedService && (
+          <div className="space-y-6 animate-in fade-in">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-xl md:text-2xl font-black tracking-tight text-foreground">
+                  Pick Stylist & Appointment Time
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Treatment: <span className="font-semibold text-foreground">{selectedService.name}</span> (
+                  {selectedService.duration_min} mins)
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentStep(1)}
+                className="text-xs gap-1"
+              >
+                <ArrowLeft className="w-3 h-3" /> Change Service
+              </Button>
+            </div>
+
+            {/* Stylist Selector */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-foreground">Select Stylist</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {/* Option: Any Available Stylist */}
+                <div
+                  onClick={() => setSelectedStaffId("any")}
+                  className={`p-3 rounded-xl border cursor-pointer transition-all text-center ${
+                    selectedStaffId === "any"
+                      ? "border-primary bg-primary/10 shadow-subtle"
+                      : "border-border bg-card hover:border-primary/40"
+                  }`}
+                >
+                  <div className="w-8 h-8 rounded-full bg-primary/10 text-primary mx-auto flex items-center justify-center font-bold text-xs mb-1">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <p className="font-bold text-xs text-foreground">Any Stylist</p>
+                  <p className="text-[10px] text-muted-foreground">Fastest Available</p>
+                </div>
+
+                {/* Specific Stylists */}
+                {staffList.map((st) => (
+                  <div
+                    key={st.staff_id}
+                    onClick={() => setSelectedStaffId(st.staff_id)}
+                    className={`p-3 rounded-xl border cursor-pointer transition-all text-center ${
+                      selectedStaffId === st.staff_id
+                        ? "border-primary bg-primary/10 shadow-subtle"
+                        : "border-border bg-card hover:border-primary/40"
+                    }`}
+                  >
+                    <div className="w-8 h-8 rounded-full bg-muted text-foreground mx-auto flex items-center justify-center font-bold text-xs mb-1 uppercase">
+                      {st.display_name.slice(0, 2)}
+                    </div>
+                    <p className="font-bold text-xs text-foreground truncate">{st.display_name}</p>
+                    <p className="text-[10px] text-muted-foreground truncate">{st.designation}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Date Strip (Next 14 Days) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-foreground">Select Date</label>
+                <span className="text-[11px] text-muted-foreground">
+                  Showing next 14 operational days
+                </span>
+              </div>
+              <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
+                {availableDates.map((d) => {
+                  const isSelected = selectedDate === d.iso;
+                  return (
+                    <div
+                      key={d.iso}
+                      onClick={() => setSelectedDate(d.iso)}
+                      className={`flex flex-col items-center justify-center min-w-[62px] py-2.5 px-2 rounded-xl border cursor-pointer transition-all shrink-0 ${
+                        isSelected
+                          ? "border-primary bg-primary text-primary-foreground shadow-elevation"
+                          : "border-border bg-card hover:border-primary/40"
+                      }`}
+                    >
+                      <span className="text-[10px] uppercase font-bold opacity-80">{d.weekday}</span>
+                      <span className="text-base font-black my-0.5">{d.dayNum}</span>
+                      <span className="text-[10px] opacity-80">{d.month}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Available Time Slots Grid */}
+            <div className="space-y-3 pt-2 border-t border-border">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-primary" />
+                    Available Appointment Times
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Live calculated slots from our salon scheduling engine.
+                  </p>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={fetchAvailability}
+                  disabled={isLoadingSlots}
+                  className="h-7 text-xs gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoadingSlots ? "animate-spin" : ""}`} />
+                  Refresh
+                </Button>
+              </div>
+
+              {isLoadingSlots ? (
+                <div className="p-8 text-center space-y-2">
+                  <RefreshCw className="w-6 h-6 text-primary animate-spin mx-auto" />
+                  <p className="text-xs text-muted-foreground">Calculating available openings...</p>
+                </div>
+              ) : slots.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-border rounded-2xl bg-card/60 space-y-2">
+                  <Calendar className="w-8 h-8 text-muted-foreground mx-auto opacity-50" />
+                  <p className="text-xs font-semibold text-foreground">
+                    No openings found for this date or stylist
+                  </p>
+                  <p className="text-[11px] text-muted-foreground max-w-sm mx-auto">
+                    Try choosing &quot;Any Stylist&quot; or selecting another date on the calendar above.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+                  {slots.map((slot, idx) => {
+                    const isSelected = selectedSlot?.start_at === slot.start_at;
+                    return (
+                      <button
+                        key={idx}
+                        onClick={() => handleSelectSlot(slot)}
+                        className={`py-2 px-2.5 rounded-xl border text-center transition-all ${
+                          isSelected
+                            ? "border-primary bg-primary text-primary-foreground font-black shadow-elevation"
+                            : "border-border bg-card hover:border-primary/50 text-foreground font-semibold"
+                        }`}
+                      >
+                        <span className="text-xs block">{slot.local_start_time}</span>
+                        <span className="text-[9px] block opacity-70 truncate mt-0.5">
+                          {slot.staff_name.split(" ")[0]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Proceed Button */}
+            {selectedSlot && (
+              <div className="sticky bottom-4 p-3.5 rounded-2xl border border-primary/30 bg-card/95 backdrop-blur-md shadow-elevation flex items-center justify-between gap-3 animate-in slide-in-from-bottom-2">
+                <div>
+                  <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+                    Selected Opening
+                  </span>
+                  <p className="font-bold text-xs text-foreground">
+                    {selectedSlot.local_start_time} with {selectedSlot.staff_name}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  onClick={() => setCurrentStep(3)}
+                  className="gap-1.5 text-xs font-bold shrink-0"
+                >
+                  Enter Details <ArrowRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* STEP 3: CLIENT DETAILS & CONSENT */}
+        {/* ==================================================================== */}
+        {currentStep === 3 && (
+          <div className="space-y-6 animate-in fade-in max-w-xl mx-auto">
+            <div>
+              <h2 className="text-xl md:text-2xl font-black tracking-tight text-foreground">
+                Your Contact & Treatment Details
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                We will send your booking confirmation and reminders to this phone number.
+              </p>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-foreground">
+                  Full Name <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  placeholder="e.g. Devika Mukherjee"
+                  value={clientForm.fullName}
+                  onChange={(e) => setClientForm({ ...clientForm, fullName: e.target.value })}
+                  className="text-xs"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-foreground">
+                  WhatsApp Contact Number <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  placeholder="e.g. 9830012345 or +919830012345"
+                  value={clientForm.phone}
+                  onChange={(e) => setClientForm({ ...clientForm, phone: e.target.value })}
+                  className="text-xs font-mono"
+                  required
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  10-digit Indian numbers auto-format to +91.
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-foreground">Email Address (Optional)</label>
+                <Input
+                  type="email"
+                  placeholder="you@example.com"
+                  value={clientForm.email}
+                  onChange={(e) => setClientForm({ ...clientForm, email: e.target.value })}
+                  className="text-xs"
+                />
+              </div>
+
+              {/* Scalp & Chemical Sensitivities */}
+              <div className="p-3.5 rounded-xl border border-rose-200/60 dark:border-rose-900/40 bg-rose-50/20 dark:bg-rose-950/20 space-y-2">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clientForm.isSensitive}
+                    onChange={(e) => setClientForm({ ...clientForm, isSensitive: e.target.checked })}
+                    className="rounded text-rose-600 focus:ring-rose-500 h-4 w-4"
+                  />
+                  <span className="text-xs text-rose-900 dark:text-rose-200 font-bold flex items-center gap-1.5">
+                    <Heart className="w-3.5 h-3.5 text-rose-600" />
+                    I have sensitive scalp, chemical or cosmetic product allergies
+                  </span>
+                </label>
+                {clientForm.isSensitive && (
+                  <div className="pt-1">
+                    <textarea
+                      placeholder="Please describe any bleach, ammonia, latex, or PPD sensitivities so our stylist can prepare..."
+                      value={clientForm.allergies}
+                      onChange={(e) => setClientForm({ ...clientForm, allergies: e.target.value })}
+                      className="w-full text-xs p-2.5 rounded-lg border border-rose-200 dark:border-rose-900 bg-background resize-none h-16"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Special Requests */}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-foreground">
+                  Special Requests / Hair Notes (Optional)
+                </label>
+                <textarea
+                  placeholder="Hair length, past coloring history, or styling preferences..."
+                  value={clientForm.notes}
+                  onChange={(e) => setClientForm({ ...clientForm, notes: e.target.value })}
+                  className="w-full text-xs p-2.5 rounded-lg border border-input bg-background resize-none h-16"
+                />
+              </div>
+
+              {/* Consents */}
+              <div className="p-3.5 rounded-xl border border-border bg-card space-y-2">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clientForm.whatsappConsent}
+                    onChange={(e) =>
+                      setClientForm({ ...clientForm, whatsappConsent: e.target.checked })
+                    }
+                    className="rounded text-primary focus:ring-primary h-4 w-4"
+                  />
+                  <span className="text-xs text-foreground font-medium flex items-center gap-1.5">
+                    <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                    Receive booking confirmation & reminder on WhatsApp
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clientForm.marketingConsent}
+                    onChange={(e) =>
+                      setClientForm({ ...clientForm, marketingConsent: e.target.checked })
+                    }
+                    className="rounded text-primary focus:ring-primary h-4 w-4"
+                  />
+                  <span className="text-xs text-muted-foreground">
+                    Send me seasonal offers, birthday treats, and salon promotions
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCurrentStep(2)}
+                  className="text-xs gap-1"
+                >
+                  <ArrowLeft className="w-3 h-3" /> Back
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    if (!clientForm.fullName.trim() || !clientForm.phone.trim()) {
+                      alert("Please fill in your name and phone number.");
+                      return;
+                    }
+                    setCurrentStep(4);
+                  }}
+                  className="gap-1.5 text-xs font-bold"
+                >
+                  Review Booking <ArrowRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* STEP 4: REVIEW & CONFIRM */}
+        {/* ==================================================================== */}
+        {currentStep === 4 && selectedService && selectedSlot && (
+          <div className="space-y-6 animate-in fade-in max-w-lg mx-auto">
+            <div>
+              <h2 className="text-xl md:text-2xl font-black tracking-tight text-foreground">
+                Review & Confirm Booking
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Please verify your appointment summary before final confirmation.
+              </p>
+            </div>
+
+            {/* Summary Card */}
+            <Card className="border-border shadow-elevation overflow-hidden">
+              <CardHeader className="bg-muted/40 py-3.5 px-5 border-b border-border">
+                <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+                  Salon Appointment
+                </span>
+                <CardTitle className="text-base font-black text-foreground">
+                  {selectedService.name}
+                </CardTitle>
+              </CardHeader>
+
+              <CardContent className="p-5 space-y-4 text-xs">
+                {/* Details Breakdown */}
+                <div className="space-y-2.5 pb-4 border-b border-border">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground flex items-center gap-1.5">
+                      <Building2 className="w-3.5 h-3.5 text-primary" /> Branch:
+                    </span>
+                    <span className="font-semibold text-foreground">{activeBranch?.name}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground flex items-center gap-1.5">
+                      <User className="w-3.5 h-3.5 text-primary" /> Stylist:
+                    </span>
+                    <span className="font-semibold text-foreground">{selectedSlot.staff_name}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-primary" /> Date & Time:
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {selectedSlot.local_start_time} • {selectedDate}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-primary" /> Duration:
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {selectedService.duration_min} minutes
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-primary" /> Client:
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {clientForm.fullName} ({clientForm.phone})
+                    </span>
+                  </div>
+                </div>
+
+                {/* Price Ledger */}
+                <div className="space-y-2 pt-1 text-xs">
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>Service Total:</span>
+                    <span>₹{selectedService.base_price}</span>
+                  </div>
+
+                  {/* Advance calculation preview */}
+                  {selectedService.advance_type !== "none" &&
+                  parseFloat(selectedService.advance_value) > 0 ? (
+                    <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 font-semibold">
+                      <span>Advance Deposit Required:</span>
+                      <span>
+                        ₹
+                        {selectedService.advance_type === "percent"
+                          ? (
+                              parseFloat(selectedService.base_price) *
+                              (parseFloat(selectedService.advance_value) / 100)
+                            ).toFixed(2)
+                          : selectedService.advance_value}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  <div className="flex items-center justify-between text-sm font-black text-foreground pt-2 border-t border-border">
+                    <span>Total Amount:</span>
+                    <span className="font-mono">₹{selectedService.base_price}</span>
+                  </div>
+
+                  <p className="text-[11px] text-muted-foreground pt-1 leading-relaxed">
+                    {selectedService.advance_type !== "none" &&
+                    parseFloat(selectedService.advance_value) > 0
+                      ? "Advance deposit will be collected at checkout. The remaining balance is payable at the salon counter."
+                      : "No advance payment required. Full payment is due at the salon counter after treatment."}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+
+            <div className="flex items-center justify-between pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setCurrentStep(3)}
+                disabled={isSubmitting}
+                className="text-xs gap-1"
+              >
+                <ArrowLeft className="w-3 h-3" /> Back
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleSubmitBooking}
+                isLoading={isSubmitting}
+                className="gap-1.5 text-xs font-bold"
+              >
+                Confirm Appointment <CheckCircle2 className="w-4 h-4" />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* STEP 5: BOOKING CONFIRMATION SCREEN */}
+        {/* ==================================================================== */}
+        {currentStep === 5 && confirmation && (
+          <div className="max-w-xl mx-auto space-y-6 text-center animate-in zoom-in-95 py-4">
+            <div className="w-16 h-16 rounded-3xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400 mx-auto flex items-center justify-center shadow-elevation mb-2">
+              <Check className="w-8 h-8 stroke-[3]" />
+            </div>
+
+            <div>
+              <h2 className="text-2xl md:text-3xl font-black tracking-tight text-foreground">
+                Your Appointment is Booked!
+              </h2>
+              <div className="flex items-center justify-center gap-2 mt-2">
+                <span className="font-mono font-bold text-xs bg-muted px-2.5 py-1 rounded-lg border border-border">
+                  Ref: {confirmation.booking_reference}
+                </span>
+                <Badge
+                  className={
+                    confirmation.status === "confirmed"
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-300"
+                      : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border-amber-300"
+                  }
+                >
+                  {confirmation.status_label}
+                </Badge>
+              </div>
+            </div>
+
+            {/* Confirmation Dossier Card */}
+            <Card className="text-left border-border shadow-elevation">
+              <CardContent className="p-5 space-y-4 text-xs">
+                <div className="space-y-2 pb-3 border-b border-border">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Service:</span>
+                    <span className="font-bold text-foreground">{confirmation.service_name}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Stylist:</span>
+                    <span className="font-bold text-foreground">{confirmation.stylist_name}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Date & Time:</span>
+                    <span className="font-bold text-foreground">
+                      {confirmation.local_date} at {confirmation.local_start_time}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Duration:</span>
+                    <span className="font-semibold text-foreground">
+                      {confirmation.duration_min} mins
+                    </span>
+                  </div>
+                </div>
+
+                {/* Location */}
+                <div className="space-y-1 pb-3 border-b border-border text-muted-foreground">
+                  <span className="font-bold text-foreground flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-primary" /> {confirmation.branch_name}
+                  </span>
+                  <p>{confirmation.branch_address}</p>
+                  <p className="font-mono text-[11px]">Phone: {confirmation.branch_phone}</p>
+                </div>
+
+                {/* Financial Summary */}
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between font-bold text-foreground">
+                    <span>Total Amount:</span>
+                    <span className="font-mono">₹{confirmation.subtotal}</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    {confirmation.deposit_policy_note}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Action Buttons: Add to Calendar & WhatsApp */}
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleDownloadIcs}
+                className="w-full sm:w-auto gap-1.5 text-xs font-semibold"
+              >
+                <Download className="w-3.5 h-3.5 text-primary" /> Add to Apple / Google Calendar (.ics)
+              </Button>
+
+              <a
+                href={`https://wa.me/${confirmation.branch_phone.replace("+", "").replace(/\s/g, "")}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full sm:w-auto inline-flex items-center justify-center px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs gap-1.5 shadow-subtle transition-all"
+              >
+                <MessageCircle className="w-3.5 h-3.5" /> Message Reception on WhatsApp
+              </a>
+            </div>
+
+            <div className="pt-4">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSelectedService(null);
+                  setSelectedSlot(null);
+                  setConfirmation(null);
+                  setCurrentStep(1);
+                }}
+                className="text-xs text-muted-foreground hover:text-foreground"
+              >
+                Book Another Treatment
+              </Button>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-border py-6 mt-12 bg-card/40 text-center text-xs text-muted-foreground">
+        <p>© 2026 Salon360. All appointments guaranteed with zero double-booking architecture.</p>
+      </footer>
+    </div>
+  );
+}

@@ -5,15 +5,36 @@
 :root {
   --background: 30 20% 98%;
   --foreground: 20 14% 12%;
+
   --card: 0 0% 100%;
   --card-foreground: 20 14% 12%;
+
   --primary: 340 75% 55%;
   --primary-foreground: 0 0% 100%;
+  --primary-hover: 340 75% 48%;
+
+  --secondary: 30 15% 94%;
+  --secondary-foreground: 20 14% 18%;
+
   --muted: 30 10% 92%;
   --muted-foreground: 20 6% 45%;
+
   --accent: 340 60% 95%;
   --accent-foreground: 340 75% 45%;
+
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 0 0% 100%;
+
+  --success: 152 69% 40%;
+  --success-foreground: 0 0% 100%;
+
+  --warning: 38 92% 50%;
+  --warning-foreground: 0 0% 100%;
+
   --border: 30 12% 88%;
+  --input: 30 12% 88%;
+  --ring: 340 75% 55%;
+
   --radius: 0.75rem;
 }
 
@@ -21,22 +42,59 @@
   :root {
     --background: 20 14% 8%;
     --foreground: 30 20% 96%;
+
     --card: 20 12% 12%;
     --card-foreground: 30 20% 96%;
+
     --primary: 340 75% 60%;
     --primary-foreground: 0 0% 100%;
+    --primary-hover: 340 75% 66%;
+
+    --secondary: 20 10% 16%;
+    --secondary-foreground: 30 20% 90%;
+
     --muted: 20 10% 18%;
     --muted-foreground: 30 10% 65%;
+
     --accent: 340 40% 20%;
-    --accent-foreground: 340 75% 70%;
+    --accent-foreground: 340 75% 75%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+
+    --success: 152 69% 45%;
+    --success-foreground: 0 0% 100%;
+
+    --warning: 38 92% 55%;
+    --warning-foreground: 0 0% 100%;
+
     --border: 20 10% 20%;
+    --input: 20 10% 20%;
+    --ring: 340 75% 60%;
   }
 }
 
 body {
   color: hsl(var(--foreground));
   background: hsl(var(--background));
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   margin: 0;
   padding: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground));
 }

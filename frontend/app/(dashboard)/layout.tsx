@@ -2,10 +2,11 @@
 
 import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { BranchProvider } from "@/lib/branch-context";
+import { ToastProvider } from "@/components/ui/toast";
+import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
-import { DashboardSidebar } from "@/components/dashboard-navigation";
 
 function ProtectedDashboardGuard({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
@@ -32,17 +33,7 @@ function ProtectedDashboardGuard({ children }: { children: React.ReactNode }) {
     return null;
   }
 
-  return (
-    <div className="min-h-screen flex bg-background">
-      {/* Sidebar with permission-aware items and branch switcher */}
-      <DashboardSidebar />
-
-      {/* Main Content Area */}
-      <main className="flex-1 p-6 md:p-8 max-w-7xl w-full overflow-y-auto">
-        {children}
-      </main>
-    </div>
-  );
+  return <DashboardShell>{children}</DashboardShell>;
 }
 
 export default function DashboardLayout({
@@ -53,7 +44,9 @@ export default function DashboardLayout({
   return (
     <AuthProvider>
       <BranchProvider>
-        <ProtectedDashboardGuard>{children}</ProtectedDashboardGuard>
+        <ToastProvider>
+          <ProtectedDashboardGuard>{children}</ProtectedDashboardGuard>
+        </ToastProvider>
       </BranchProvider>
     </AuthProvider>
   );

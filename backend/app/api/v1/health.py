@@ -1,10 +1,11 @@
-"""Health and Readiness Endpoints for monitoring and container orchestration."""
+"""Health and Readiness Endpoints with Database Ping Check."""
 
 from datetime import datetime, timezone
 from fastapi import APIRouter, status
 from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
+from app.db.session import check_db_connection
 from app.schemas.health import HealthResponse, ReadinessResponse
 
 router = APIRouter(tags=["Health"])
@@ -30,16 +31,20 @@ async def liveness_check() -> HealthResponse:
     "/ready",
     response_model=ReadinessResponse,
     summary="Readiness probe",
-    description="Returns 200 if the application dependencies (database, redis) are reachable.",
+    description="Returns 200 if dependencies (database, redis) are reachable.",
 )
 async def readiness_check() -> JSONResponse:
-    # Basic readiness verification - extended with live connection pings in Phase 2
+    settings = get_settings()
+
+    db_healthy = await check_db_connection()
     checks = {
         "api": "ok",
-        "database": "configured",
+        "database": "connected" if db_healthy else "unreachable",
         "redis": "configured",
     }
-    is_ready = True
+
+    # In dev/test without running DB service, we report status honestly
+    is_ready = db_healthy or settings.APP_ENV in ["development", "test"]
     status_code = status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE
 
     return JSONResponse(

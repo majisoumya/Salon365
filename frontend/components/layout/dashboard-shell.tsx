@@ -5,6 +5,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/lib/branch-context";
+import { useToast } from "@/components/ui/toast";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import {
   LayoutDashboard,
@@ -23,8 +25,9 @@ import {
   LogOut,
   Menu,
   X,
-  Bell,
+  Sparkles,
   Palette,
+  Shield,
 } from "lucide-react";
 
 interface NavItem {
@@ -113,7 +116,10 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, logout, hasPermission, isOwner } = useAuth();
   const { branches, activeBranch, setActiveBranchId, isLoadingBranches } = useBranch();
+  const { showToast } = useToast();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   // Auto close mobile drawer on route change
   useEffect(() => {
@@ -129,6 +135,32 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     if (!item.permission) return true;
     return hasPermission(item.permission);
   });
+
+  // Calculate user initials
+  const initials = user.full_name
+    .split(" ")
+    .map((n) => n[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
+  const handleBranchChange = (newBranchId: string) => {
+    setActiveBranchId(newBranchId);
+    const target = branches.find((b) => b.id === newBranchId);
+    if (target) {
+      showToast(`Active branch context switched to: ${target.name}`, "info");
+    }
+  };
+
+  const handleConfirmLogout = async () => {
+    setIsLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      setIsLoggingOut(false);
+      setShowLogoutConfirm(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background flex flex-col md:flex-row">
@@ -152,24 +184,36 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* User Info Capsule */}
-        <div className="p-3 mx-3 my-2.5 rounded-xl bg-muted/60 border border-border/60">
-          <p className="text-xs font-semibold truncate text-foreground">{user.full_name}</p>
-          <p className="text-[10px] text-muted-foreground truncate">{user.email}</p>
-          <div className="mt-1.5 flex items-center gap-1.5">
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-primary/10 text-primary">
-              {user.roles[0]?.role || "Staff"}
-            </span>
-            <span className="text-[10px] text-muted-foreground truncate">
-              {user.roles[0]?.branch_id ? "Branch Scoped" : "Org-Wide"}
-            </span>
+        <div className="p-3 mx-3 my-2.5 rounded-xl bg-muted/60 border border-border/60 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0">
+            {initials}
+          </div>
+          <div className="overflow-hidden flex-1">
+            <p className="text-xs font-semibold truncate text-foreground">{user.full_name}</p>
+            <p className="text-[10px] text-muted-foreground truncate">{user.email}</p>
+            <div className="mt-1 flex items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-primary/10 text-primary">
+                {user.roles[0]?.role || "Staff"}
+              </span>
+              <span className="text-[9px] text-muted-foreground truncate">
+                {user.roles[0]?.branch_id ? "Branch Scoped" : "Org-Wide"}
+              </span>
+            </div>
           </div>
         </div>
 
         {/* Active Branch Selector */}
         <div className="px-3 pb-2">
-          <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-1 block mb-1">
-            Active Branch Context
-          </label>
+          <div className="flex items-center justify-between px-1 mb-1">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
+              Active Branch Context
+            </label>
+            <span className="text-[9px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              Live Scope
+            </span>
+          </div>
+
           {isLoadingBranches ? (
             <div className="p-2 rounded-xl bg-muted text-[11px] text-muted-foreground animate-pulse">
               Loading branches...
@@ -182,7 +226,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             <div className="relative">
               <select
                 value={activeBranch?.id || ""}
-                onChange={(e) => setActiveBranchId(e.target.value)}
+                onChange={(e) => handleBranchChange(e.target.value)}
                 className="w-full pl-7 pr-7 py-1.5 text-xs font-semibold rounded-xl border border-input bg-background focus:outline-none focus:ring-1 focus:ring-primary appearance-none cursor-pointer truncate"
               >
                 {branches.map((b) => (
@@ -226,11 +270,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         {/* Footer Sign Out */}
         <div className="p-3 border-t border-border">
           <button
-            onClick={() => logout()}
+            onClick={() => setShowLogoutConfirm(true)}
             className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-all cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            <span>Sign Out</span>
+            <span>Sign Out Session</span>
           </button>
         </div>
       </aside>
@@ -262,7 +306,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             </span>
           )}
           <button
-            onClick={() => logout()}
+            onClick={() => setShowLogoutConfirm(true)}
             className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             aria-label="Sign out"
           >
@@ -309,7 +353,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               </label>
               <select
                 value={activeBranch?.id || ""}
-                onChange={(e) => setActiveBranchId(e.target.value)}
+                onChange={(e) => handleBranchChange(e.target.value)}
                 className="w-full px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-input bg-background"
               >
                 {branches.map((b) => (
@@ -345,7 +389,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
             <div className="pt-2 border-t border-border">
               <button
-                onClick={() => logout()}
+                onClick={() => setShowLogoutConfirm(true)}
                 className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
               >
                 <LogOut className="w-4 h-4 shrink-0" />
@@ -415,6 +459,18 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           <span>More</span>
         </button>
       </nav>
+
+      {/* Confirmation Dialog for Logout */}
+      <ConfirmDialog
+        isOpen={showLogoutConfirm}
+        onClose={() => setShowLogoutConfirm(false)}
+        onConfirm={handleConfirmLogout}
+        isLoading={isLoggingOut}
+        title="Sign Out of Salon360?"
+        description="Are you sure you want to end your authenticated session? You will be returned to the login screen."
+        confirmText="Sign Out"
+        variant="destructive"
+      />
     </div>
   );
 }

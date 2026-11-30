@@ -1,0 +1,316 @@
+"""Authentication Service: Staff Authentication, Session Lifecycle, and RBAC Resolution."""
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import List, Optional, Set, Tuple
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.config import get_settings
+from app.core.errors import AppException
+from app.core.security import (
+    create_access_token,
+    generate_refresh_token,
+    hash_password,
+    hash_token,
+    verify_password,
+)
+from app.models.audit import AuditLog
+from app.models.identity import Permission, RefreshToken, Role, User, UserBranchRole
+from app.schemas.auth import RoleBranchAssignment, UserSummary
+
+
+class AuthService:
+    """Handles staff login, lockout, token issuance, refresh rotation, and revocation."""
+
+    @staticmethod
+    async def authenticate_staff(
+        db: AsyncSession,
+        email: str,
+        password: str,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> Tuple[str, str, UserSummary]:
+        settings = get_settings()
+        now = datetime.now(timezone.utc)
+
+        # 1. Look up user by lowercase email
+        stmt = (
+            select(User)
+            .where(func.lower(User.email) == email.lower().strip())
+            .options(
+                selectinload(User.branch_roles)
+                .joinedload(UserBranchRole.role)
+                .selectinload(Role.permissions)
+            )
+        )
+        result = await db.execute(stmt)
+        user = result.scalar_one_or_none()
+
+        if not user:
+            # Constant-time dummy verify to defend against timing attacks
+            verify_password(
+                password,
+                "$argon2id$v=19$m=65536,t=3,p=4$dummyhashdummyhashdummyhashdummyhash$dummyhash",
+            )
+            raise AppException(
+                code="INVALID_CREDENTIALS",
+                message="Invalid email or password.",
+                status_code=401,
+            )
+
+        # 2. Account active & soft-delete check
+        if not user.is_active or user.deleted_at is not None:
+            raise AppException(
+                code="INACTIVE_ACCOUNT",
+                message="This account has been deactivated. Please contact your salon administrator.",
+                status_code=403,
+            )
+
+        # 3. Account lockout check (5 failures -> 15 min lockout)
+        if user.locked_until and user.locked_until > now:
+            remaining_mins = max(1, int((user.locked_until - now).total_seconds() / 60))
+            raise AppException(
+                code="ACCOUNT_LOCKED",
+                message=f"Account is temporarily locked due to multiple failed login attempts. Please try again in {remaining_mins} minute(s).",
+                status_code=403,
+                details={"remaining_minutes": remaining_mins},
+            )
+
+        # 4. Verify password
+        if not verify_password(password, user.password_hash):
+            user.failed_login_count += 1
+            if user.failed_login_count >= 5:
+                user.locked_until = now + timedelta(minutes=settings.LOGIN_LOCKOUT_MINUTES)
+
+            # Audit failure
+            audit = AuditLog(
+                organization_id=user.organization_id,
+                actor_type="user",
+                actor_id=str(user.id),
+                action="auth.login_failed",
+                entity_type="user",
+                entity_id=str(user.id),
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
+            db.add(audit)
+            await db.commit()
+
+            raise AppException(
+                code="INVALID_CREDENTIALS",
+                message="Invalid email or password.",
+                status_code=401,
+            )
+
+        # 5. Reset failure counters on successful login
+        user.failed_login_count = 0
+        user.locked_until = None
+        user.last_login_at = now
+
+        # 6. Resolve roles and permissions
+        user_summary = AuthService._build_user_summary(user)
+
+        # 7. Generate short-lived access token
+        roles_claim = [
+            {"role": r.role, "branch_id": str(r.branch_id) if r.branch_id else None}
+            for r in user_summary.roles
+        ]
+        access_token = create_access_token(
+            subject=str(user.id),
+            org_id=str(user.organization_id),
+            roles=roles_claim,
+        )
+
+        # 8. Issue rotating refresh token (stored as SHA-256 hash)
+        raw_refresh_token = generate_refresh_token()
+        refresh_row = RefreshToken(
+            user_id=user.id,
+            token_hash=hash_token(raw_refresh_token),
+            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_TTL_DAYS),
+        )
+        db.add(refresh_row)
+
+        # 9. Audit success
+        audit = AuditLog(
+            organization_id=user.organization_id,
+            actor_type="user",
+            actor_id=str(user.id),
+            action="auth.login_success",
+            entity_type="user",
+            entity_id=str(user.id),
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        db.add(audit)
+        await db.commit()
+
+        return access_token, raw_refresh_token, user_summary
+
+    @staticmethod
+    async def refresh_session(
+        db: AsyncSession,
+        raw_refresh_token: str,
+    ) -> Tuple[str, str, UserSummary]:
+        """Rotates the refresh token and returns a fresh access token."""
+        settings = get_settings()
+        now = datetime.now(timezone.utc)
+
+        if not raw_refresh_token or not raw_refresh_token.strip():
+            raise AppException(
+                code="INVALID_SESSION",
+                message="No refresh token provided.",
+                status_code=401,
+            )
+
+        token_hash = hash_token(raw_refresh_token.strip())
+
+        # Look up token
+        stmt = (
+            select(RefreshToken)
+            .where(RefreshToken.token_hash == token_hash)
+            .options(
+                selectinload(RefreshToken.user)
+                .selectinload(User.branch_roles)
+                .joinedload(UserBranchRole.role)
+                .selectinload(Role.permissions)
+            )
+        )
+        res = await db.execute(stmt)
+        token_record = res.scalar_one_or_none()
+
+        if not token_record:
+            raise AppException(
+                code="INVALID_SESSION",
+                message="Session is invalid or has expired. Please log in again.",
+                status_code=401,
+            )
+
+        # Token Reuse Detection (Replay attack defense)
+        if token_record.revoked_at is not None:
+            # Revoke all tokens for this user immediately
+            revoke_all_stmt = (
+                select(RefreshToken)
+                .where(RefreshToken.user_id == token_record.user_id)
+                .where(RefreshToken.revoked_at.is_(None))
+            )
+            all_res = await db.execute(revoke_all_stmt)
+            for active_token in all_res.scalars().all():
+                active_token.revoked_at = now
+            await db.commit()
+
+            raise AppException(
+                code="TOKEN_REVOKED",
+                message="Security alert: Token reuse detected. Your session has been terminated.",
+                status_code=401,
+            )
+
+        # Expiry check
+        if token_record.expires_at < now:
+            token_record.revoked_at = now
+            await db.commit()
+            raise AppException(
+                code="SESSION_EXPIRED",
+                message="Your session has expired. Please log in again.",
+                status_code=401,
+            )
+
+        user = token_record.user
+        if not user or not user.is_active or user.deleted_at is not None:
+            raise AppException(
+                code="INACTIVE_ACCOUNT",
+                message="Account is inactive.",
+                status_code=403,
+            )
+
+        # 1. Revoke the presented token (Rotation)
+        token_record.revoked_at = now
+
+        # 2. Issue a brand new refresh token
+        new_raw_token = generate_refresh_token()
+        new_token_record = RefreshToken(
+            user_id=user.id,
+            token_hash=hash_token(new_raw_token),
+            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_TTL_DAYS),
+        )
+        db.add(new_token_record)
+
+        # 3. Issue new access token
+        user_summary = AuthService._build_user_summary(user)
+        roles_claim = [
+            {"role": r.role, "branch_id": str(r.branch_id) if r.branch_id else None}
+            for r in user_summary.roles
+        ]
+        new_access_token = create_access_token(
+            subject=str(user.id),
+            org_id=str(user.organization_id),
+            roles=roles_claim,
+        )
+
+        await db.commit()
+        return new_access_token, new_raw_token, user_summary
+
+    @staticmethod
+    async def logout_staff(db: AsyncSession, raw_refresh_token: Optional[str]) -> None:
+        """Revokes the given refresh token on logout."""
+        if not raw_refresh_token:
+            return
+        now = datetime.now(timezone.utc)
+        token_hash = hash_token(raw_refresh_token.strip())
+
+        stmt = select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+        res = await db.execute(stmt)
+        token_record = res.scalar_one_or_none()
+        if token_record and token_record.revoked_at is None:
+            token_record.revoked_at = now
+            await db.commit()
+
+    @staticmethod
+    async def get_user_profile(db: AsyncSession, user_id: uuid.UUID) -> UserSummary:
+        """Fetches complete user profile with resolved roles and permissions."""
+        stmt = (
+            select(User)
+            .where(User.id == user_id)
+            .options(
+                selectinload(User.branch_roles)
+                .joinedload(UserBranchRole.role)
+                .selectinload(Role.permissions)
+            )
+        )
+        res = await db.execute(stmt)
+        user = res.scalar_one_or_none()
+        if not user or not user.is_active or user.deleted_at is not None:
+            raise AppException(code="USER_NOT_FOUND", message="User not found or inactive.", status_code=404)
+        return AuthService._build_user_summary(user)
+
+    @staticmethod
+    def _build_user_summary(user: User) -> UserSummary:
+        """Helper to resolve UserSummary with distinct permissions across assigned roles."""
+        role_assignments: List[RoleBranchAssignment] = []
+        permissions_set: Set[str] = set()
+
+        for ubr in user.branch_roles:
+            if ubr.role:
+                role_assignments.append(
+                    RoleBranchAssignment(
+                        role=ubr.role.name,
+                        branch_id=ubr.branch_id,
+                    )
+                )
+                if ubr.role.name == "owner":
+                    # Owner implicitly possesses all permissions
+                    permissions_set.add("*")
+                for p in ubr.role.permissions:
+                    permissions_set.add(p.code)
+
+        return UserSummary(
+            id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            organization_id=user.organization_id,
+            is_active=user.is_active,
+            roles=role_assignments,
+            permissions=sorted(list(permissions_set)),
+        )

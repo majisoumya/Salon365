@@ -15,6 +15,7 @@ from app.db.session import get_db
 from app.models.audit import AuditLog
 from app.models.catalog import Service, ServiceCategory
 from app.models.identity import User, UserBranchRole
+from app.models.staff import Staff
 from app.models.tenancy import Branch, BranchClosure, BranchHours, Organization
 from app.schemas.auth import UserSummary
 from app.schemas.dashboard import DashboardSummaryResponse, ModuleStatusItem
@@ -53,9 +54,9 @@ MODULE_ROADMAP = [
     ModuleStatusItem(
         name="Staff Profiles & Shift Schedules",
         path="/dashboard/staff",
-        status="scheduled",
-        step="Step 11",
-        description="Staff profiles, bookability, shift scheduling, leaves, and commission rules.",
+        status="live",
+        step="Step 10",
+        description="Staff profiles, bookability, shift scheduling, leaves, and service skill matrix.",
     ),
     ModuleStatusItem(
         name="Appointments & Multi-Stylist Calendar",
@@ -132,11 +133,11 @@ async def get_dashboard_summary(
     )
     total_branches = (await db.execute(branch_count_stmt)).scalar() or 0
 
-    # Staff user count
-    staff_count_stmt = select(func.count(User.id)).where(
-        User.organization_id == current_user.organization_id,
-        User.deleted_at.is_(None),
-        User.is_active.is_(True),
+    # Staff workforce count
+    staff_count_stmt = select(func.count(Staff.id)).where(
+        Staff.organization_id == current_user.organization_id,
+        Staff.deleted_at.is_(None),
+        Staff.is_active.is_(True),
     )
     total_staff = (await db.execute(staff_count_stmt)).scalar() or 0
 

@@ -16,6 +16,11 @@ from app.api.v1.catalog import (
     service_prices_router,
     public_catalog_router,
 )
+from app.api.v1.staff import (
+    branch_staff_router,
+    staff_router,
+    public_staff_router,
+)
 
 api_v1_router = APIRouter(prefix="/v1")
 api_v1_router.include_router(health_router)
@@ -32,3 +37,6 @@ api_v1_router.include_router(services_router)
 api_v1_router.include_router(branch_services_router)
 api_v1_router.include_router(service_prices_router)
 api_v1_router.include_router(public_catalog_router)
+api_v1_router.include_router(branch_staff_router)
+api_v1_router.include_router(staff_router)
+api_v1_router.include_router(public_staff_router)

@@ -7,6 +7,7 @@ from app.models.settings import BusinessSetting
 from app.models.audit import AuditLog, IdempotencyKey
 from app.models.catalog import ServiceCategory, Service, BranchService, ServicePrice
 from app.models.staff import Staff, StaffSchedule, StaffLeave, StaffService
+from app.models.customer import Customer, CustomerPreference, CustomerNote
 
 __all__ = [
     "Base",
@@ -31,4 +32,7 @@ __all__ = [
     "StaffSchedule",
     "StaffLeave",
     "StaffService",
+    "Customer",
+    "CustomerPreference",
+    "CustomerNote",
 ]

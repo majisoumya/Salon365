@@ -14,6 +14,7 @@ from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.audit import AuditLog
 from app.models.catalog import Service, ServiceCategory
+from app.models.customer import Customer
 from app.models.identity import User, UserBranchRole
 from app.models.staff import Staff
 from app.models.tenancy import Branch, BranchClosure, BranchHours, Organization
@@ -47,9 +48,9 @@ MODULE_ROADMAP = [
     ModuleStatusItem(
         name="Client Management & History",
         path="/dashboard/customers",
-        status="scheduled",
-        step="Step 10",
-        description="Customer directory, visit logs, patch test records, and loyalty wallets.",
+        status="live",
+        step="Step 11",
+        description="Customer directory, visit logs, sensitivities, communication preferences, and staff consultation notes.",
     ),
     ModuleStatusItem(
         name="Staff Profiles & Shift Schedules",
@@ -161,6 +162,13 @@ async def get_dashboard_summary(
     )
     active_services_count = (await db.execute(srv_count_stmt)).scalar() or 0
 
+    # Total customers count
+    cust_count_stmt = select(func.count(Customer.id)).where(
+        Customer.organization_id == current_user.organization_id,
+        Customer.deleted_at.is_(None),
+    )
+    total_customers = (await db.execute(cust_count_stmt)).scalar() or 0
+
     # 4. Resolve Active Branch Context
     active_branch: Optional[Branch] = None
     if target_branch_uuid:
@@ -236,5 +244,6 @@ async def get_dashboard_summary(
         audit_events_count=audit_count,
         active_services_count=active_services_count,
         categories_count=categories_count,
+        total_customers_count=total_customers,
         modules=MODULE_ROADMAP,
     )

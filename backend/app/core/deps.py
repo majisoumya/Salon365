@@ -3,7 +3,7 @@
 import uuid
 from typing import Callable, Optional
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,20 +53,84 @@ async def get_current_user(
 
 
 def require_permission(permission_code: str) -> Callable:
-    """Dependency factory checking whether the authenticated user holds the required permission code."""
+    """
+    Dependency factory checking whether the authenticated user holds the required permission code.
+    Inspects Request path parameters ('branch_id', 'b') or 'X-Branch-ID' header to enforce branch scoping.
+    Owner role ('*') always passes.
+    """
 
     async def permission_checker(
+        request: Request,
         current_user: UserSummary = Depends(get_current_user),
     ) -> UserSummary:
-        # Owner possesses '*' wild-card permission
-        if "*" in current_user.permissions or permission_code in current_user.permissions:
-            return current_user
-
-        raise AppException(
-            code="PERMISSION_DENIED",
-            message=f"Access denied. Missing required permission: '{permission_code}'.",
-            status_code=status.HTTP_403_FORBIDDEN,
-            details={"required_permission": permission_code},
+        # Check if branch_id is present in path or header
+        raw_branch_id = (
+            request.path_params.get("branch_id")
+            or request.path_params.get("b")
+            or request.headers.get("x-branch-id")
         )
+        branch_uuid: Optional[uuid.UUID] = None
+        if raw_branch_id:
+            try:
+                branch_uuid = uuid.UUID(str(raw_branch_id))
+            except ValueError:
+                pass
+
+        if not current_user.has_permission(permission_code, branch_id=branch_uuid):
+            raise AppException(
+                code="PERMISSION_DENIED",
+                message=f"Access denied. Missing required permission: '{permission_code}'.",
+                status_code=status.HTTP_403_FORBIDDEN,
+                details={
+                    "required_permission": permission_code,
+                    "branch_id": str(branch_uuid) if branch_uuid else None,
+                },
+            )
+
+        return current_user
 
     return permission_checker
+
+
+async def require_owner(
+    current_user: UserSummary = Depends(get_current_user),
+) -> UserSummary:
+    """Dependency verifying that the caller holds the Organization Owner role."""
+    if not (current_user.has_role("owner") or "*" in current_user.permissions):
+        raise AppException(
+            code="OWNER_ACCESS_REQUIRED",
+            message="Administrative operation restricted to organization owners.",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    return current_user
+
+
+def require_role(role_name: str) -> Callable:
+    """Dependency factory checking whether the user holds a specific role."""
+
+    async def role_checker(
+        request: Request,
+        current_user: UserSummary = Depends(get_current_user),
+    ) -> UserSummary:
+        raw_branch_id = (
+            request.path_params.get("branch_id")
+            or request.path_params.get("b")
+            or request.headers.get("x-branch-id")
+        )
+        branch_uuid: Optional[uuid.UUID] = None
+        if raw_branch_id:
+            try:
+                branch_uuid = uuid.UUID(str(raw_branch_id))
+            except ValueError:
+                pass
+
+        if not current_user.has_role(role_name, branch_id=branch_uuid):
+            raise AppException(
+                code="ROLE_REQUIRED",
+                message=f"Access restricted to users with '{role_name}' role.",
+                status_code=status.HTTP_403_FORBIDDEN,
+                details={"required_role": role_name},
+            )
+        return current_user
+
+    return role_checker

@@ -13,6 +13,7 @@ class LoginRequest(BaseModel):
 class RoleBranchAssignment(BaseModel):
     role: str = Field(..., description="Role name (e.g. owner, branch_manager, receptionist, stylist)")
     branch_id: Optional[uuid.UUID] = Field(default=None, description="Branch UUID or None for organization-wide")
+    permissions: List[str] = Field(default_factory=list, description="Permissions granted by this specific role assignment")
 
 
 class UserSummary(BaseModel):
@@ -22,7 +23,37 @@ class UserSummary(BaseModel):
     organization_id: uuid.UUID
     is_active: bool
     roles: List[RoleBranchAssignment] = Field(default_factory=list)
-    permissions: List[str] = Field(default_factory=list)
+    permissions: List[str] = Field(default_factory=list, description="Aggregate of all distinct permissions across roles")
+
+    def has_role(self, role_name: str, branch_id: Optional[uuid.UUID] = None) -> bool:
+        """Checks if user possesses a specific role, either org-wide or for a branch."""
+        for r in self.roles:
+            if r.role == role_name:
+                if branch_id is None or r.branch_id is None or r.branch_id == branch_id:
+                    return True
+        return False
+
+    def has_permission(self, permission_code: str, branch_id: Optional[uuid.UUID] = None) -> bool:
+        """
+        Evaluates whether user holds the requested permission.
+        - Owner holds '*' (full system access).
+        - If branch_id is supplied, checks if user has org-wide role (branch_id=None) or matching branch role.
+        - If branch_id is None, checks if user holds the permission anywhere in their assigned roles.
+        """
+        if "*" in self.permissions:
+            return True
+
+        if any(r.role == "owner" and (r.branch_id is None or r.branch_id == branch_id) for r in self.roles):
+            return True
+
+        if branch_id is not None:
+            for r in self.roles:
+                if r.branch_id is None or r.branch_id == branch_id:
+                    if "*" in r.permissions or permission_code in r.permissions:
+                        return True
+            return False
+        else:
+            return permission_code in self.permissions
 
 
 class TokenResponse(BaseModel):

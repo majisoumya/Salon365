@@ -1,7 +1,7 @@
 """RFC 7807 Standard Error Envelope and Custom Exceptions."""
 
 from typing import Any, Dict, Optional
-from fastapi import Request, status
+from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -92,3 +92,9 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
             )
         ).model_dump(),
     )
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    """Registers standard application error handlers on a FastAPI instance."""
+    app.add_exception_handler(AppException, app_exception_handler)
+    app.add_exception_handler(Exception, generic_exception_handler)

@@ -293,17 +293,20 @@ class AuthService:
 
         for ubr in user.branch_roles:
             if ubr.role:
+                role_perms: List[str] = [p.code for p in ubr.role.permissions]
+                if ubr.role.name == "owner":
+                    role_perms.append("*")
+                    permissions_set.add("*")
+                for p in ubr.role.permissions:
+                    permissions_set.add(p.code)
+
                 role_assignments.append(
                     RoleBranchAssignment(
                         role=ubr.role.name,
                         branch_id=ubr.branch_id,
+                        permissions=sorted(role_perms),
                     )
                 )
-                if ubr.role.name == "owner":
-                    # Owner implicitly possesses all permissions
-                    permissions_set.add("*")
-                for p in ubr.role.permissions:
-                    permissions_set.add(p.code)
 
         return UserSummary(
             id=user.id,

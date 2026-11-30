@@ -1,0 +1,80 @@
+"""FastAPI Application Factory for Salon360."""
+
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import AsyncGenerator
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.api.v1.health import router as root_health_router
+from app.api.v1.router import api_v1_router
+from app.core.config import get_settings
+from app.core.errors import AppException, app_exception_handler, generic_exception_handler
+from app.core.logging import setup_logging
+
+
+class RequestIdMiddleware(BaseHTTPMiddleware):
+    """Assigns and echoes a correlation ID (UUID) for each request."""
+
+    async def dispatch(self, request: Request, call_next):
+        settings = get_settings()
+        header_name = settings.REQUEST_ID_HEADER
+        request_id = request.headers.get(header_name, str(uuid.uuid4()))
+        request.state.request_id = request_id
+
+        start_time = time.time()
+        response = await call_next(request)
+        process_time = time.time() - start_time
+
+        response.headers[header_name] = request_id
+        response.headers["X-Response-Time"] = f"{process_time:.4f}s"
+        return response
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    settings = get_settings()
+    setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version="0.1.0",
+        description="Production API for Salon360 AI-Powered Salon Management System",
+        docs_url="/docs" if settings.APP_ENV != "production" else None,
+        redoc_url="/redoc" if settings.APP_ENV != "production" else None,
+        openapi_url="/api/v1/openapi.json" if settings.APP_ENV != "production" else None,
+        lifespan=lifespan,
+    )
+
+    # Middleware
+    app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.allowed_origins_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Exception Handlers
+    app.add_exception_handler(AppException, app_exception_handler)
+    app.add_exception_handler(Exception, generic_exception_handler)
+
+    # Mount Root Health Endpoints (for Kubernetes / load balancers)
+    app.include_router(root_health_router)
+
+    # Mount API v1
+    app.include_router(api_v1_router, prefix="/api")
+
+    return app
+
+
+app = create_app()

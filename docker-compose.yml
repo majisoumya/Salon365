@@ -1,0 +1,4 @@
+# Root Docker Compose (Delegates to dev compose)
+# Usage: docker compose -f infra/docker/docker-compose.dev.yml up
+include:
+  - infra/docker/docker-compose.dev.yml

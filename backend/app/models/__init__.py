@@ -9,6 +9,14 @@ from app.models.catalog import ServiceCategory, Service, BranchService, ServiceP
 from app.models.staff import Staff, StaffSchedule, StaffLeave, StaffService
 from app.models.customer import Customer, CustomerPreference, CustomerNote
 from app.models.appointment import Appointment, AppointmentService, AppointmentStatusHistory
+from app.models.pricing import PricingRule
+from app.models.payment import (
+    Payment,
+    PaymentReconciliationException,
+    PaymentTransaction,
+    Refund,
+    WebhookEvent,
+)
 
 __all__ = [
     "Base",
@@ -39,4 +47,10 @@ __all__ = [
     "Appointment",
     "AppointmentService",
     "AppointmentStatusHistory",
+    "PricingRule",
+    "Payment",
+    "PaymentTransaction",
+    "WebhookEvent",
+    "Refund",
+    "PaymentReconciliationException",
 ]

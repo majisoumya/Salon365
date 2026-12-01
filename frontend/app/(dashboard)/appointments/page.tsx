@@ -115,6 +115,7 @@ interface AppointmentDetail extends AppointmentItem {
   surge_total: string;
   tax_total: string;
   wallet_applied: string;
+  pricing_snapshot?: any;
   cancelled_at?: string | null;
   cancel_reason?: string | null;
   completed_at?: string | null;
@@ -1293,6 +1294,42 @@ export default function AppointmentsPage() {
                 </div>
               </div>
             </div>
+
+            {/* Applied Pricing Rules Snapshot */}
+            {appointmentDetail.pricing_snapshot &&
+              appointmentDetail.pricing_snapshot.applied_rules &&
+              appointmentDetail.pricing_snapshot.applied_rules.length > 0 && (
+                <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-primary" />
+                      Applied Pricing Rules Snapshot (v{appointmentDetail.pricing_snapshot.snapshot_version || 1})
+                    </span>
+                    <span className="text-[10px] text-zinc-400">Locked at booking</span>
+                  </div>
+                  <div className="divide-y divide-zinc-200 dark:divide-zinc-700/60 pt-1">
+                    {appointmentDetail.pricing_snapshot.applied_rules.map((rule: any, idx: number) => {
+                      const isDiscount = rule.rule_type === "off_peak_discount" || parseFloat(rule.calculated_amount) < 0;
+                      return (
+                        <div key={idx} className="py-1 flex items-center justify-between">
+                          <span className="text-zinc-600 dark:text-zinc-400">
+                            {rule.rule_name} ({rule.rule_type}):
+                          </span>
+                          <span
+                            className={`font-mono font-semibold ${
+                              isDiscount ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                            }`}
+                          >
+                            {isDiscount
+                              ? `-₹${String(rule.calculated_amount).replace("-", "")}`
+                              : `+₹${rule.calculated_amount}`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
             {/* Service Lines Breakdown */}
             <div>

@@ -79,6 +79,28 @@ interface AvailableSlot {
   price: string;
 }
 
+interface AppliedRuleSummary {
+  rule_id?: string;
+  rule_name: string;
+  rule_type: string;
+  adjustment_type: string;
+  adjustment_value: string;
+  calculated_amount: string;
+  description?: string;
+}
+
+interface QuoteData {
+  subtotal: string;
+  discount_total: string;
+  surge_total: string;
+  tax_total: string;
+  grand_total: string;
+  advance_required: string;
+  advance_paid: string;
+  balance_due: string;
+  applied_rules: AppliedRuleSummary[];
+}
+
 interface BookingConfirmation {
   booking_reference: string;
   appointment_id: string;
@@ -101,6 +123,7 @@ interface BookingConfirmation {
   balance_due: string;
   deposit_policy_note: string;
   calendar_ics: string;
+  payment_url?: string | null;
 }
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
@@ -150,6 +173,10 @@ export default function CustomerBookingPage() {
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(null);
   const [isCopied, setIsCopied] = useState<boolean>(false);
+
+  // Dynamic Quote & Pricing Rules
+  const [quote, setQuote] = useState<QuoteData | null>(null);
+  const [isLoadingQuote, setIsLoadingQuote] = useState<boolean>(false);
 
   // Loading States
   const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(true);
@@ -336,6 +363,45 @@ export default function CustomerBookingPage() {
     const secs = seconds % 60;
     return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
   };
+
+  // --------------------------------------------------------------------------
+  // DYNAMIC PRICING QUOTE CALCULATION
+  // --------------------------------------------------------------------------
+  const fetchQuote = useCallback(async () => {
+    if (!selectedBranchId || !selectedService || !selectedSlot) return;
+
+    setIsLoadingQuote(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/pricing/quote`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          branch_id: selectedBranchId,
+          services: [
+            {
+              service_id: selectedService.id,
+              staff_id: selectedSlot.staff_id,
+              starts_at: selectedSlot.start_at,
+            },
+          ],
+        }),
+      });
+      if (res.ok) {
+        const quoteRes = await res.json();
+        setQuote(quoteRes);
+      }
+    } catch (err) {
+      console.error("Quote calculation error", err);
+    } finally {
+      setIsLoadingQuote(false);
+    }
+  }, [selectedBranchId, selectedService, selectedSlot]);
+
+  useEffect(() => {
+    if (currentStep === 4) {
+      fetchQuote();
+    }
+  }, [currentStep, fetchQuote]);
 
   // --------------------------------------------------------------------------
   // 4. SUBMIT BOOKING
@@ -1133,39 +1199,78 @@ export default function CustomerBookingPage() {
 
                 {/* Price Ledger */}
                 <div className="space-y-2 pt-1 text-xs">
-                  <div className="flex items-center justify-between text-muted-foreground">
-                    <span>Service Total:</span>
-                    <span>₹{selectedService.base_price}</span>
-                  </div>
-
-                  {/* Advance calculation preview */}
-                  {selectedService.advance_type !== "none" &&
-                  parseFloat(selectedService.advance_value) > 0 ? (
-                    <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 font-semibold">
-                      <span>Advance Deposit Required:</span>
-                      <span>
-                        ₹
-                        {selectedService.advance_type === "percent"
-                          ? (
-                              parseFloat(selectedService.base_price) *
-                              (parseFloat(selectedService.advance_value) / 100)
-                            ).toFixed(2)
-                          : selectedService.advance_value}
-                      </span>
+                  {isLoadingQuote ? (
+                    <div className="py-2 text-center text-muted-foreground animate-pulse">
+                      Calculating real-time discounts & pricing rules...
                     </div>
-                  ) : null}
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between text-muted-foreground">
+                        <span>Base Catalog Price:</span>
+                        <span>₹{quote?.subtotal || selectedService.base_price}</span>
+                      </div>
 
-                  <div className="flex items-center justify-between text-sm font-black text-foreground pt-2 border-t border-border">
-                    <span>Total Amount:</span>
-                    <span className="font-mono">₹{selectedService.base_price}</span>
-                  </div>
+                      {/* Itemized Applied Pricing Rules */}
+                      {quote?.applied_rules && quote.applied_rules.length > 0 && (
+                        <div className="space-y-1 py-1 border-y border-border/60">
+                          {quote.applied_rules.map((rule, idx) => {
+                            const isDiscount = rule.rule_type === "off_peak_discount" || parseFloat(rule.calculated_amount) < 0;
+                            return (
+                              <div
+                                key={idx}
+                                className={`flex items-center justify-between font-medium ${
+                                  isDiscount
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-amber-600 dark:text-amber-400"
+                                }`}
+                              >
+                                <span className="flex items-center gap-1">
+                                  {isDiscount ? (
+                                    <Sparkles className="w-3 h-3 text-emerald-500" />
+                                  ) : (
+                                    <AlertTriangle className="w-3 h-3 text-amber-500" />
+                                  )}
+                                  {rule.rule_name}:
+                                </span>
+                                <span className="font-mono">
+                                  {isDiscount
+                                    ? `-₹${rule.calculated_amount.replace("-", "")}`
+                                    : `+₹${rule.calculated_amount}`}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                  <p className="text-[11px] text-muted-foreground pt-1 leading-relaxed">
-                    {selectedService.advance_type !== "none" &&
-                    parseFloat(selectedService.advance_value) > 0
-                      ? "Advance deposit will be collected at checkout. The remaining balance is payable at the salon counter."
-                      : "No advance payment required. Full payment is due at the salon counter after treatment."}
-                  </p>
+                      {/* Advance Deposit Required */}
+                      {parseFloat(quote?.advance_required || "0") > 0 ? (
+                        <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 font-semibold">
+                          <span>Advance Deposit Required:</span>
+                          <span>₹{quote?.advance_required}</span>
+                        </div>
+                      ) : null}
+
+                      {/* Balance Due at Counter */}
+                      {parseFloat(quote?.advance_required || "0") > 0 ? (
+                        <div className="flex items-center justify-between text-muted-foreground">
+                          <span>Balance Due at Salon:</span>
+                          <span>₹{quote?.balance_due}</span>
+                        </div>
+                      ) : null}
+
+                      <div className="flex items-center justify-between text-sm font-black text-foreground pt-2 border-t border-border">
+                        <span>Total Net Amount:</span>
+                        <span className="font-mono">₹{quote?.grand_total || selectedService.base_price}</span>
+                      </div>
+
+                      <p className="text-[11px] text-muted-foreground pt-1 leading-relaxed">
+                        {parseFloat(quote?.advance_required || "0") > 0
+                          ? `An advance deposit of ₹${quote?.advance_required} is required to secure your booking. The remaining ₹${quote?.balance_due} will be collected at the salon counter.`
+                          : "No advance payment required. Full payment is due at the salon counter after treatment."}
+                      </p>
+                    </>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -1268,6 +1373,28 @@ export default function CustomerBookingPage() {
                 </div>
               </CardContent>
             </Card>
+
+            {/* Advance Deposit Payment CTA (if deposit is required) */}
+            {confirmation.status === "pending_payment" && confirmation.payment_url && (
+              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-center space-y-2">
+                <div className="text-xs font-bold text-amber-700 dark:text-amber-400">
+                  Advance Deposit Required: ₹{confirmation.advance_required}
+                </div>
+                <p className="text-[11px] text-muted-foreground max-w-sm mx-auto">
+                  Complete your advance deposit via our secure payment gateway to guarantee your time slot.
+                </p>
+                <div className="pt-1">
+                  <a
+                    href={confirmation.payment_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs gap-2 shadow-elevation transition-all"
+                  >
+                    <ShieldCheck className="w-4 h-4" /> Pay Advance Deposit (₹{confirmation.advance_required})
+                  </a>
+                </div>
+              </div>
+            )}
 
             {/* Action Buttons: Add to Calendar & WhatsApp */}
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">

@@ -52,6 +52,25 @@ async def get_current_user(
     return user_profile
 
 
+async def get_optional_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> Optional[UserSummary]:
+    """Resolves user if bearer token is provided; returns None otherwise without failing."""
+    if not credentials or not credentials.credentials:
+        return None
+    try:
+        token = credentials.credentials
+        payload = decode_access_token(token)
+        user_id_str = payload.get("sub")
+        if not user_id_str:
+            return None
+        user_uuid = uuid.UUID(user_id_str)
+        return await AuthService.get_user_profile(db, user_uuid)
+    except Exception:
+        return None
+
+
 def require_permission(permission_code: str) -> Callable:
     """
     Dependency factory checking whether the authenticated user holds the required permission code.

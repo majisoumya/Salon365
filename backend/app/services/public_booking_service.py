@@ -32,6 +32,9 @@ from app.models.customer import Customer, CustomerPreference
 from app.models.staff import Staff, StaffService
 from app.models.tenancy import Branch
 from app.schemas.public_booking import PublicBookingCreate, PublicBookingResponse
+from app.schemas.pricing import QuoteRequest, QuoteRequestItem
+from app.services.pricing_service import PricingService
+from app.services.payment.payment_service import PaymentService
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +291,26 @@ class PublicBookingService:
         if not earliest_start or not latest_end:
             raise AppException("INVALID_TIMES", "Could not calculate appointment start and end times.")
 
-        grand_total = subtotal
+        # 5. Dynamic Quote Calculation & Immutable Pricing Snapshot
+        quote = await PricingService.calculate_quote(
+            db=db,
+            organization_id=organization_id,
+            request=QuoteRequest(
+                branch_id=data.branch_id,
+                services=[
+                    QuoteRequestItem(
+                        service_id=item.service_id,
+                        staff_id=s.staff_id,
+                        starts_at=item.starts_at,
+                    )
+                    for item, s in zip(data.services, db_services_to_insert)
+                ],
+            ),
+        )
+
+        subtotal = quote.subtotal
+        grand_total = quote.grand_total
+        advance_required = quote.advance_required
         advance_paid = Decimal("0.00")  # Explicitly ZERO. Never falsely marked as paid!
         balance_due = grand_total - advance_paid
 
@@ -297,7 +319,7 @@ class PublicBookingService:
         # If zero deposit required, mark as 'confirmed'
         initial_status = "pending_payment" if advance_required > Decimal("0.00") else "confirmed"
 
-        # 5. Insert Appointment
+        # 6. Insert Appointment
         appointment = Appointment(
             organization_id=organization_id,
             branch_id=data.branch_id,
@@ -307,16 +329,15 @@ class PublicBookingService:
             start_at=earliest_start,
             end_at=latest_end,
             subtotal=subtotal,
+            discount_total=quote.discount_total,
+            surge_total=quote.surge_total,
+            tax_total=quote.tax_total,
             grand_total=grand_total,
             advance_required=advance_required,
             advance_paid=advance_paid,
             wallet_applied=Decimal("0.00"),
             balance_due=balance_due,
-            pricing_snapshot={
-                "base_subtotal": str(subtotal),
-                "advance_required": str(advance_required),
-                "source": "web_portal",
-            },
+            pricing_snapshot=quote.pricing_snapshot,
             cancellation_policy_snapshot={
                 "min_notice_hours": 2,
                 "allow_wallet_credit": True,
@@ -370,10 +391,23 @@ class PublicBookingService:
             .where(Appointment.id == appointment.id)
         )
         loaded_app = app_res.scalar_one()
-        return PublicBookingService._build_response(loaded_app, tz)
+
+        payment_url = None
+        if initial_status == "pending_payment":
+            try:
+                payment = await PaymentService.create_advance_payment_link(
+                    db=db,
+                    organization_id=organization_id,
+                    appointment_id=appointment.id,
+                )
+                payment_url = payment.payment_url
+            except Exception as pe:
+                logger.warning(f"Could not automatically generate advance link: {pe}")
+
+        return PublicBookingService._build_response(loaded_app, tz, payment_url=payment_url)
 
     @staticmethod
-    def _build_response(a: Appointment, tz: ZoneInfo) -> PublicBookingResponse:
+    def _build_response(a: Appointment, tz: ZoneInfo, payment_url: Optional[str] = None) -> PublicBookingResponse:
         short_ref = f"S360-{a.branch.code}-{str(a.id)[:8].upper()}"
         primary_service = a.services[0] if a.services else None
         service_name = primary_service.service.name if (primary_service and primary_service.service) else "Salon Service"
@@ -429,4 +463,5 @@ class PublicBookingService:
             balance_due=a.balance_due,
             deposit_policy_note=deposit_policy_note,
             calendar_ics=ics_content,
+            payment_url=payment_url,
         )

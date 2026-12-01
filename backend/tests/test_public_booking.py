@@ -173,8 +173,29 @@ async def test_public_booking_zero_advance_confirmed(org_id, branch_id, service_
     )
     mock_app.services = [db_srv]
     m_app = MagicMock(); m_app.scalar_one.return_value = mock_app
+    m_rules = MagicMock(); m_rules.scalars.return_value.all.return_value = []
+    m_pay_appt = MagicMock(); m_pay_appt.scalar_one_or_none.return_value = mock_app
+    m_pay_existing = MagicMock(); m_pay_existing.scalars.return_value.first.return_value = None
+    m_pay_attempts = MagicMock(); m_pay_attempts.scalar_one.return_value = 0
 
-    mock_db.execute.side_effect = [m_branch, m_cust, m_bs, m_staff, m_app]
+    mock_db.add = MagicMock()
+    mock_db.execute.side_effect = [
+        m_branch,
+        m_cust,
+        m_bs,
+        m_staff,
+        # PricingService.calculate_quote
+        m_branch,
+        m_bs,
+        m_staff,
+        m_rules,
+        # Reloaded appointment
+        m_app,
+        # PaymentService.create_advance_payment_link
+        m_pay_appt,
+        m_pay_existing,
+        m_pay_attempts,
+    ]
 
     payload = PublicBookingCreate(
         branch_id=branch_id,
@@ -290,8 +311,29 @@ async def test_public_booking_advance_required_pending_payment(org_id, branch_id
     )
     mock_app.services = [db_srv]
     m_app = MagicMock(); m_app.scalar_one.return_value = mock_app
+    m_rules = MagicMock(); m_rules.scalars.return_value.all.return_value = []
+    m_pay_appt = MagicMock(); m_pay_appt.scalar_one_or_none.return_value = mock_app
+    m_pay_existing = MagicMock(); m_pay_existing.scalars.return_value.first.return_value = None
+    m_pay_attempts = MagicMock(); m_pay_attempts.scalar_one.return_value = 0
 
-    mock_db.execute.side_effect = [m_branch, m_cust, m_bs, m_staff, m_app]
+    mock_db.add = MagicMock()
+    mock_db.execute.side_effect = [
+        m_branch,
+        m_cust,
+        m_bs,
+        m_staff,
+        # PricingService.calculate_quote
+        m_branch,
+        m_bs,
+        m_staff,
+        m_rules,
+        # Reloaded appointment
+        m_app,
+        # PaymentService.create_advance_payment_link
+        m_pay_appt,
+        m_pay_existing,
+        m_pay_attempts,
+    ]
 
     payload = PublicBookingCreate(
         branch_id=branch_id,
@@ -333,8 +375,20 @@ async def test_public_booking_conflict_rejected_409(org_id, branch_id, service_i
     m_cust = MagicMock(); m_cust.scalar_one_or_none.return_value = None
     m_bs = MagicMock(); m_bs.scalar_one_or_none.return_value = bs
     m_staff = MagicMock(); m_staff.scalar_one_or_none.return_value = stylist
+    m_rules = MagicMock(); m_rules.scalars.return_value.all.return_value = []
 
-    mock_db.execute.side_effect = [m_branch, m_cust, m_bs, m_staff]
+    mock_db.add = MagicMock()
+    mock_db.execute.side_effect = [
+        m_branch,
+        m_cust,
+        m_bs,
+        m_staff,
+        # PricingService.calculate_quote before commit
+        m_branch,
+        m_bs,
+        m_staff,
+        m_rules,
+    ]
 
     from sqlalchemy.exc import IntegrityError
     mock_db.commit.side_effect = IntegrityError(

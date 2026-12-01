@@ -71,3 +71,4 @@ class PublicBookingResponse(BaseModel):
     balance_due: Decimal
     deposit_policy_note: str
     calendar_ics: str
+    payment_url: Optional[str] = None

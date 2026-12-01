@@ -42,6 +42,8 @@ from app.schemas.appointment import (
 )
 from app.schemas.auth import UserSummary
 from app.schemas.availability import SlotHoldCreate, SlotHoldResponse
+from app.schemas.pricing import QuoteRequest, QuoteRequestItem
+from app.services.pricing_service import PricingService
 
 logger = logging.getLogger(__name__)
 
@@ -422,11 +424,29 @@ class BookingService:
         if not earliest_start or not latest_end:
             raise AppException("INVALID_TIMES", "Could not calculate appointment start and end times.")
 
-        grand_total = subtotal
-        advance_required = Decimal("0.00")
-        balance_due = grand_total
+        # 5. Pricing Quote Calculation with Configurable Rules & Audit Snapshot
+        quote = await PricingService.calculate_quote(
+            db=db,
+            organization_id=organization_id,
+            request=QuoteRequest(
+                branch_id=data.branch_id,
+                services=[
+                    QuoteRequestItem(
+                        service_id=item.service_id,
+                        staff_id=item.staff_id,
+                        starts_at=item.starts_at,
+                    )
+                    for item in data.services
+                ],
+            ),
+        )
 
-        # 5. Build Appointment & Status History
+        subtotal = quote.subtotal
+        grand_total = quote.grand_total
+        advance_required = quote.advance_required
+        balance_due = grand_total  # Nothing paid yet upon booking creation
+
+        # 6. Build Appointment & Status History
         appointment = Appointment(
             organization_id=organization_id,
             branch_id=data.branch_id,
@@ -436,16 +456,15 @@ class BookingService:
             start_at=earliest_start,
             end_at=latest_end,
             subtotal=subtotal,
+            discount_total=quote.discount_total,
+            surge_total=quote.surge_total,
+            tax_total=quote.tax_total,
             grand_total=grand_total,
             advance_required=advance_required,
             advance_paid=Decimal("0.00"),
             wallet_applied=Decimal("0.00"),
             balance_due=balance_due,
-            pricing_snapshot={
-                "base_subtotal": str(subtotal),
-                "discounts": "0.00",
-                "rules_applied": [],
-            },
+            pricing_snapshot=quote.pricing_snapshot,
             cancellation_policy_snapshot={
                 "min_notice_hours": 2,
                 "allow_wallet_credit": True,

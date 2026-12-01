@@ -66,6 +66,9 @@ class PublicBookingResponse(BaseModel):
     local_end_time: str
     local_date: str
     subtotal: Decimal
+    discount_total: Decimal = Decimal("0.00")
+    surge_total: Decimal = Decimal("0.00")
+    grand_total: Decimal = Decimal("0.00")
     advance_required: Decimal
     advance_paid: Decimal
     balance_due: Decimal

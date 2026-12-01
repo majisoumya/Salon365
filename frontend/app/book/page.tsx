@@ -118,6 +118,9 @@ interface BookingConfirmation {
   local_end_time: string;
   local_date: string;
   subtotal: string;
+  discount_total?: string;
+  surge_total?: string;
+  grand_total?: string;
   advance_required: string;
   advance_paid: string;
   balance_due: string;
@@ -1363,9 +1366,27 @@ export default function CustomerBookingPage() {
 
                 {/* Financial Summary */}
                 <div className="space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between font-bold text-foreground">
-                    <span>Total Amount:</span>
+                  <div className="flex items-center justify-between text-muted-foreground">
+                    <span>Catalog Subtotal:</span>
                     <span className="font-mono">₹{confirmation.subtotal}</span>
+                  </div>
+                  {parseFloat(confirmation.discount_total || "0") > 0 && (
+                    <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
+                      <span>Promotional / Off-Peak Discount:</span>
+                      <span className="font-mono">-₹{confirmation.discount_total}</span>
+                    </div>
+                  )}
+                  {parseFloat(confirmation.surge_total || "0") > 0 && (
+                    <div className="flex items-center justify-between text-amber-600 dark:text-amber-400">
+                      <span>Urgent Booking Adjustment:</span>
+                      <span className="font-mono">+₹{confirmation.surge_total}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between font-bold text-foreground pt-1 border-t border-border/60">
+                    <span>Total Amount:</span>
+                    <span className="font-mono">
+                      ₹{confirmation.grand_total || confirmation.subtotal}
+                    </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
                     {confirmation.deposit_policy_note}

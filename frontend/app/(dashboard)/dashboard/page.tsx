@@ -99,7 +99,7 @@ export default function DashboardOverviewPage() {
           </Badge>
         }
         actions={
-          <Link href="/dashboard/branches">
+          <Link href="/branches">
             <Button
               variant="outline"
               size="sm"
@@ -208,12 +208,12 @@ export default function DashboardOverviewPage() {
             </div>
 
             <div className="flex items-center gap-2.5">
-              <Link href="/dashboard/branches">
+              <Link href="/branches">
                 <Button size="sm" variant="secondary" leftIcon={<Clock className="w-3.5 h-3.5" />}>
                   Edit Hours & Holidays
                 </Button>
               </Link>
-              <Link href="/dashboard/roles">
+              <Link href="/roles">
                 <Button size="sm" variant="outline" leftIcon={<Lock className="w-3.5 h-3.5" />}>
                   Role Scopes
                 </Button>

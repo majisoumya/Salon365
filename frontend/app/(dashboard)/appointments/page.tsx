@@ -34,6 +34,9 @@ import {
   Sparkles,
   ExternalLink,
   Info,
+  CreditCard,
+  Link2,
+  Copy,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -221,8 +224,9 @@ const STATUS_CONFIG: Record<
 
 export default function AppointmentsPage() {
   const { user, hasPermission } = useAuth();
-  const { branches, activeBranch } = useBranch();
+  const { branches, activeBranch, fetchWithBranch } = useBranch();
   const { showToast } = useToast();
+  const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
 
   // State: Navigation & Filters
   const [viewMode, setViewMode] = useState<"day" | "week" | "list">("day");
@@ -280,6 +284,29 @@ export default function AppointmentsPage() {
   const [cancelReason, setCancelReason] = useState<string>("Client requested cancellation");
   const [isCancelSubmitting, setIsCancelSubmitting] = useState<boolean>(false);
 
+  // Live Pricing Quote Preview (Admin Manual Booking)
+  const [bookingQuote, setBookingQuote] = useState<{
+    subtotal: string;
+    discount_total: string;
+    surge_total: string;
+    grand_total: string;
+    advance_required: string;
+    balance_due: string;
+    applied_rules: { rule_name: string; rule_type: string; calculated_amount: string }[];
+  } | null>(null);
+  const [isQuoteLoading, setIsQuoteLoading] = useState<boolean>(false);
+
+  // Counter / Offline Payment Modal & Advance Payment Link
+  const [offlineModalOpen, setOfflineModalOpen] = useState<boolean>(false);
+  const [offlineForm, setOfflineForm] = useState({
+    amount: "",
+    method: "upi" as "cash" | "upi" | "card" | "pos",
+    notes: "",
+  });
+  const [isOfflineSubmitting, setIsOfflineSubmitting] = useState<boolean>(false);
+  const [generatedPayLink, setGeneratedPayLink] = useState<string | null>(null);
+  const [isGeneratingLink, setIsGeneratingLink] = useState<boolean>(false);
+
   const currentBranch = useMemo(
     () => activeBranch || branches[0],
     [branches, activeBranch]
@@ -298,21 +325,21 @@ export default function AppointmentsPage() {
     if (!currentBranch?.id) return;
     try {
       // 1. Fetch Staff
-      const staffRes = await fetch(`/api/v1/branches/${currentBranch.id}/staff`, { credentials: "include" });
+      const staffRes = await fetchWithBranch(`${API_BASE_URL}/branches/${currentBranch.id}/staff`);
       if (staffRes.ok) {
         const staffData: BranchStaff[] = await staffRes.json();
         setStaffList(staffData.filter((s) => s.is_active && s.is_bookable));
       }
 
       // 2. Fetch Branch Services
-      const srvRes = await fetch(`/api/v1/branches/${currentBranch.id}/services`, { credentials: "include" });
+      const srvRes = await fetchWithBranch(`${API_BASE_URL}/branches/${currentBranch.id}/services`);
       if (srvRes.ok) {
         const srvData: BranchCatalogService[] = await srvRes.json();
         setCatalogServices(srvData.filter((s) => s.is_active));
       }
 
       // 3. Fetch Customers for Quick Picker
-      const custRes = await fetch(`/api/v1/customers?limit=100`, { credentials: "include" });
+      const custRes = await fetchWithBranch(`${API_BASE_URL}/customers?limit=100`);
       if (custRes.ok) {
         const custData = await custRes.json();
         setCustomers(
@@ -327,7 +354,7 @@ export default function AppointmentsPage() {
     } catch (e) {
       console.error("Failed to load staff/services", e);
     }
-  }, [currentBranch]);
+  }, [currentBranch, fetchWithBranch, API_BASE_URL]);
 
   const fetchAppointments = useCallback(async () => {
     if (!currentBranch?.id) return;
@@ -353,7 +380,7 @@ export default function AppointmentsPage() {
       const startIso = new Date(`${startDateStr}T00:00:00Z`).toISOString();
       const endIso = new Date(`${endDateStr}T23:59:59Z`).toISOString();
 
-      let url = `/api/v1/appointments?branch_id=${currentBranch.id}&start_date=${encodeURIComponent(
+      let url = `${API_BASE_URL}/appointments?branch_id=${currentBranch.id}&start_date=${encodeURIComponent(
         startIso
       )}&end_date=${encodeURIComponent(endIso)}&limit=150`;
 
@@ -367,10 +394,10 @@ export default function AppointmentsPage() {
         url += `&search=${encodeURIComponent(searchQuery.trim())}`;
       }
 
-      const res = await fetch(url, { credentials: "include" });
+      const res = await fetchWithBranch(url);
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail?.message || "Failed to load appointments");
+        throw new Error(errJson.detail?.message || errJson.message || "Failed to load appointments");
       }
       const data: AppointmentItem[] = await res.json();
       setAppointments(data);
@@ -379,7 +406,7 @@ export default function AppointmentsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [currentBranch, selectedDate, viewMode, staffFilter, statusFilter, searchQuery]);
+  }, [currentBranch, selectedDate, viewMode, staffFilter, statusFilter, searchQuery, fetchWithBranch, API_BASE_URL]);
 
   useEffect(() => {
     fetchStaffAndServices();
@@ -389,13 +416,63 @@ export default function AppointmentsPage() {
     fetchAppointments();
   }, [fetchAppointments]);
 
+  // Live Pricing Quote Effect for Admin Booking Modal
+  useEffect(() => {
+    if (!bookingModalOpen || !currentBranch?.id || !bookingForm.serviceId) {
+      setBookingQuote(null);
+      return;
+    }
+    let cancelled = false;
+    async function loadQuote() {
+      setIsQuoteLoading(true);
+      try {
+        const startsAtIso = new Date(`${selectedDate}T${bookingForm.timeSlot}:00Z`).toISOString();
+        const res = await fetchWithBranch(`${API_BASE_URL}/pricing/quote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            branch_id: currentBranch!.id,
+            services: [
+              {
+                service_id: bookingForm.serviceId,
+                staff_id: bookingForm.staffId || undefined,
+                starts_at: startsAtIso,
+              },
+            ],
+          }),
+        });
+        if (res.ok && !cancelled) {
+          setBookingQuote(await res.json());
+        }
+      } catch {
+        // Ignore quote preview errors silently
+      } finally {
+        if (!cancelled) setIsQuoteLoading(false);
+      }
+    }
+    loadQuote();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bookingModalOpen,
+    currentBranch?.id,
+    bookingForm.serviceId,
+    bookingForm.staffId,
+    bookingForm.timeSlot,
+    selectedDate,
+    fetchWithBranch,
+    API_BASE_URL,
+  ]);
+
   // Load Appointment Details when viewing
   const loadAppointmentDetail = useCallback(async (appointmentId: string) => {
     setIsDetailLoading(true);
     setSelectedAppointmentId(appointmentId);
+    setGeneratedPayLink(null);
     setDetailModalOpen(true);
     try {
-      const res = await fetch(`/api/v1/appointments/${appointmentId}`, { credentials: "include" });
+      const res = await fetchWithBranch(`${API_BASE_URL}/appointments/${appointmentId}`);
       if (!res.ok) throw new Error("Failed to load appointment dossier");
       const data: AppointmentDetail = await res.json();
       setAppointmentDetail(data);
@@ -405,7 +482,7 @@ export default function AppointmentsPage() {
     } finally {
       setIsDetailLoading(false);
     }
-  }, [showToast]);
+  }, [showToast, fetchWithBranch, API_BASE_URL]);
 
   // ============================================================================
   // DATE HELPERS
@@ -454,21 +531,80 @@ export default function AppointmentsPage() {
   const handleStatusTransition = async (newStatus: AppointmentStatus, reason?: string) => {
     if (!selectedAppointmentId) return;
     try {
-      const res = await fetch(`/api/v1/appointments/${selectedAppointmentId}/status`, {
+      const res = await fetchWithBranch(`${API_BASE_URL}/appointments/${selectedAppointmentId}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        credentials: "include",
         body: JSON.stringify({ status: newStatus, reason: reason || `Updated to ${newStatus}` }),
       });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail?.message || `Failed to update status to ${newStatus}`);
+        throw new Error(errJson.detail?.message || errJson.message || `Failed to update status to ${newStatus}`);
       }
       showToast(`Appointment transitioned to ${STATUS_CONFIG[newStatus].label}.`, "success", "Status Updated");
       setDetailModalOpen(false);
       fetchAppointments();
     } catch (e: any) {
       showToast(e.message, "error", "Transition Rejected");
+    }
+  };
+
+  // ============================================================================
+  // COUNTER PAYMENT & ADVANCE PAYMENT LINK ACTIONS
+  // ============================================================================
+
+  const handleGenerateAdvanceLink = async () => {
+    if (!appointmentDetail) return;
+    setIsGeneratingLink(true);
+    try {
+      const res = await fetchWithBranch(`${API_BASE_URL}/payments/advance-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointment_id: appointmentDetail.id,
+          retry_failed: true,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.message || errJson.detail?.message || "Failed to generate payment link.");
+      }
+      const payData = await res.json();
+      setGeneratedPayLink(payData.payment_url || null);
+      showToast("Advance payment link ready to share with customer.", "success", "Payment Link Generated");
+    } catch (e: any) {
+      showToast(e.message, "error", "Payment Link Error");
+    } finally {
+      setIsGeneratingLink(false);
+    }
+  };
+
+  const handleRecordOfflinePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appointmentDetail) return;
+    setIsOfflineSubmitting(true);
+    try {
+      const res = await fetchWithBranch(`${API_BASE_URL}/payments/record-offline`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointment_id: appointmentDetail.id,
+          amount: parseFloat(offlineForm.amount),
+          method: offlineForm.method,
+          notes: offlineForm.notes.trim() || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.message || errJson.detail?.message || "Failed to record offline payment.");
+      }
+      showToast("Payment recorded and appointment balance updated.", "success", "Payment Recorded");
+      setOfflineModalOpen(false);
+      await loadAppointmentDetail(appointmentDetail.id);
+      fetchAppointments();
+    } catch (e: any) {
+      showToast(e.message, "error", "Payment Error");
+    } finally {
+      setIsOfflineSubmitting(false);
     }
   };
 
@@ -488,10 +624,9 @@ export default function AppointmentsPage() {
         if (!bookingForm.newCustomerName.trim() || !bookingForm.newCustomerPhone.trim()) {
           throw new Error("Client name and phone number are required.");
         }
-        const custRes = await fetch("/api/v1/customers", {
+        const custRes = await fetchWithBranch(`${API_BASE_URL}/customers`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          credentials: "include",
           body: JSON.stringify({
             full_name: bookingForm.newCustomerName.trim(),
             phone_e164: bookingForm.newCustomerPhone.trim(),
@@ -502,7 +637,7 @@ export default function AppointmentsPage() {
         });
         if (!custRes.ok) {
           const err = await custRes.json().catch(() => ({}));
-          throw new Error(err.detail?.message || "Failed to register new client.");
+          throw new Error(err.detail?.message || err.message || "Failed to register new client.");
         }
         const newCust = await custRes.json();
         finalCustomerId = newCust.id;
@@ -536,10 +671,9 @@ export default function AppointmentsPage() {
         ],
       };
 
-      const res = await fetch("/api/v1/appointments", {
+      const res = await fetchWithBranch(`${API_BASE_URL}/appointments`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        credentials: "include",
         body: JSON.stringify(payload),
       });
 
@@ -548,10 +682,11 @@ export default function AppointmentsPage() {
         if (res.status === 409) {
           throw new Error(
             errJson.detail?.message ||
+              errJson.message ||
               "Slot unavailable: The stylist already has an overlapping appointment or hold during this window."
           );
         }
-        throw new Error(errJson.detail?.message || "Failed to book appointment.");
+        throw new Error(errJson.detail?.message || errJson.message || "Failed to book appointment.");
       }
 
       showToast("Booking confirmed and stylist schedule reserved.", "success", "Appointment Created");
@@ -583,16 +718,15 @@ export default function AppointmentsPage() {
         payload.new_staff_id = rescheduleForm.newStaffId;
       }
 
-      const res = await fetch(`/api/v1/appointments/${selectedAppointmentId}/reschedule`, {
+      const res = await fetchWithBranch(`${API_BASE_URL}/appointments/${selectedAppointmentId}/reschedule`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        credentials: "include",
         body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail?.message || "Failed to reschedule appointment.");
+        throw new Error(errJson.detail?.message || errJson.message || "Failed to reschedule appointment.");
       }
 
       showToast("Appointment successfully shifted to the new slot.", "success", "Rescheduled");
@@ -614,13 +748,13 @@ export default function AppointmentsPage() {
     if (!selectedAppointmentId) return;
     setIsCancelSubmitting(true);
     try {
-      const res = await fetch(
-        `/api/v1/appointments/${selectedAppointmentId}?reason=${encodeURIComponent(cancelReason.trim())}`,
-        { method: "DELETE", credentials: "include" }
+      const res = await fetchWithBranch(
+        `${API_BASE_URL}/appointments/${selectedAppointmentId}?reason=${encodeURIComponent(cancelReason.trim())}`,
+        { method: "DELETE" }
       );
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail?.message || "Failed to cancel appointment.");
+        throw new Error(errJson.detail?.message || errJson.message || "Failed to cancel appointment.");
       }
       showToast("Appointment cancelled and stylist time slot released.", "success", "Cancelled");
       setCancelModalOpen(false);
@@ -1397,9 +1531,77 @@ export default function AppointmentsPage() {
               </div>
             </div>
 
+            {/* Generated Payment Link Preview */}
+            {generatedPayLink && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 text-xs">
+                <div className="truncate">
+                  <span className="font-bold text-amber-800 dark:text-amber-300 block">
+                    Advance Deposit Payment Link:
+                  </span>
+                  <span className="font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                    {generatedPayLink}
+                  </span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard.writeText(
+                      `${window.location.origin}${generatedPayLink.startsWith("/") ? "" : "/"}${generatedPayLink}`
+                    );
+                    showToast("Payment link copied to clipboard.", "info", "Copied");
+                  }}
+                  className="shrink-0 h-7 text-[11px] gap-1"
+                >
+                  <Copy className="w-3 h-3" /> Copy
+                </Button>
+              </div>
+            )}
+
             {/* Modal Bottom Operational Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-zinc-200 dark:border-zinc-800">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {canWrite &&
+                  !["cancelled", "no_show", "expired"].includes(appointmentDetail.status) &&
+                  parseFloat(appointmentDetail.balance_due) > 0 && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        const defaultAmt =
+                          appointmentDetail.status === "pending_payment" &&
+                          parseFloat(appointmentDetail.advance_required) >
+                            parseFloat(appointmentDetail.advance_paid)
+                            ? (
+                                parseFloat(appointmentDetail.advance_required) -
+                                parseFloat(appointmentDetail.advance_paid)
+                              ).toFixed(2)
+                            : appointmentDetail.balance_due;
+                        setOfflineForm({ amount: defaultAmt, method: "upi", notes: "" });
+                        setOfflineModalOpen(true);
+                      }}
+                      className="text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      Collect Counter Payment
+                    </Button>
+                  )}
+
+                {canWrite &&
+                  !["completed", "cancelled", "no_show", "expired"].includes(appointmentDetail.status) &&
+                  parseFloat(appointmentDetail.advance_required) >
+                    parseFloat(appointmentDetail.advance_paid) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleGenerateAdvanceLink}
+                      isLoading={isGeneratingLink}
+                      className="text-xs gap-1.5 border-amber-300 text-amber-700 hover:bg-amber-50"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      Generate Deposit Link
+                    </Button>
+                  )}
+
                 {canWrite && !["completed", "cancelled", "no_show"].includes(appointmentDetail.status) && (
                   <>
                     <Button
@@ -1620,6 +1822,53 @@ export default function AppointmentsPage() {
             </label>
           </div>
 
+          {/* Dynamic Pricing Quote Breakdown Preview */}
+          {(isQuoteLoading || bookingQuote) && (
+            <div className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50 text-xs space-y-1.5">
+              <div className="font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-primary" />
+                  Live Pricing Breakdown
+                </span>
+                {isQuoteLoading && <span className="text-[11px] text-zinc-400">Calculating...</span>}
+              </div>
+              {bookingQuote && (
+                <div className="space-y-1 pt-1 border-t border-zinc-200/70 dark:border-zinc-700/60">
+                  <div className="flex justify-between text-zinc-500">
+                    <span>Catalog Subtotal:</span>
+                    <span className="font-mono">₹{bookingQuote.subtotal}</span>
+                  </div>
+                  {bookingQuote.applied_rules.map((r, i) => {
+                    const isDiscount = r.rule_type === "off_peak_discount" || r.rule_type === "promotional";
+                    return (
+                      <div
+                        key={i}
+                        className={`flex justify-between font-medium ${
+                          isDiscount ? "text-emerald-600" : "text-amber-600"
+                        }`}
+                      >
+                        <span>{r.rule_name}:</span>
+                        <span className="font-mono">
+                          {isDiscount ? `-₹${r.calculated_amount}` : `+₹${r.calculated_amount}`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {parseFloat(bookingQuote.advance_required) > 0 && (
+                    <div className="flex justify-between text-amber-600 font-semibold">
+                      <span>Advance Deposit Policy:</span>
+                      <span className="font-mono">₹{bookingQuote.advance_required}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between font-bold text-zinc-900 dark:text-zinc-100 pt-1 border-t border-zinc-200 dark:border-zinc-700">
+                    <span>Net Booking Total:</span>
+                    <span className="font-mono">₹{bookingQuote.grand_total}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Modal Actions */}
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
             <Button type="button" variant="outline" size="sm" onClick={() => setBookingModalOpen(false)}>
@@ -1751,6 +2000,74 @@ export default function AppointmentsPage() {
             </Button>
           </div>
         </div>
+      </Dialog>
+
+      {/* ==================================================================== */}
+      {/* 9. COUNTER / OFFLINE PAYMENT DIALOG */}
+      {/* ==================================================================== */}
+      <Dialog
+        isOpen={offlineModalOpen}
+        onClose={() => setOfflineModalOpen(false)}
+        title="Record Counter / POS Payment"
+        description="Settle advance deposit or final balance received in person via Cash, UPI, Card, or POS."
+        className="max-w-md"
+      >
+        <form onSubmit={handleRecordOfflinePayment} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Amount Collected (INR) *
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={offlineForm.amount}
+              onChange={(e) => setOfflineForm({ ...offlineForm, amount: e.target.value })}
+              required
+              className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Payment Method *
+            </label>
+            <select
+              value={offlineForm.method}
+              onChange={(e: any) => setOfflineForm({ ...offlineForm, method: e.target.value })}
+              className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            >
+              <option value="upi">UPI (Counter QR / App)</option>
+              <option value="cash">Cash</option>
+              <option value="card">Debit / Credit Card</option>
+              <option value="pos">POS Terminal</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Receipt / Notes (Optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g., UPI Ref #123456 or settled at counter"
+              value={offlineForm.notes}
+              onChange={(e) => setOfflineForm({ ...offlineForm, notes: e.target.value })}
+              className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+            <Button type="button" variant="outline" size="sm" onClick={() => setOfflineModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              isLoading={isOfflineSubmitting}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              Record Payment
+            </Button>
+          </div>
+        </form>
       </Dialog>
     </div>
   );

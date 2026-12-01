@@ -28,6 +28,9 @@ import {
   Info,
   Calendar,
   Image as ImageIcon,
+  Zap,
+  Percent,
+  Tag,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -83,6 +86,27 @@ interface BranchServiceItem {
   is_active: boolean;
 }
 
+interface PricingRuleItem {
+  id: string;
+  organization_id: string;
+  branch_id?: string | null;
+  name: string;
+  rule_type: "surge_urgent" | "off_peak_discount" | "promotional" | "custom";
+  description?: string | null;
+  conditions: Record<string, any>;
+  adjustment_type: "percent" | "fixed";
+  adjustment_value: string;
+  max_adjustment?: string | null;
+  priority: number;
+  stackable: boolean;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
 interface PublicCatalogCategory {
   category_id: string;
   name: string;
@@ -112,13 +136,39 @@ export default function ServicesPage() {
   const canManage = isOwner || hasPermission("services.manage");
 
   // State
+  const [activeTab, setActiveTab] = useState<"catalogue" | "pricing_rules">("catalogue");
   const [categories, setCategories] = useState<ServiceCategory[]>([]);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [branchServices, setBranchServices] = useState<Map<string, BranchServiceItem>>(new Map());
+  const [pricingRules, setPricingRules] = useState<PricingRuleItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
+
+  // Pricing Rules Modal State
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<PricingRuleItem | null>(null);
+  const [ruleForm, setRuleForm] = useState({
+    name: "",
+    rule_type: "off_peak_discount" as "off_peak_discount" | "surge_urgent" | "promotional" | "custom",
+    description: "",
+    scope: "branch" as "branch" | "org",
+    adjustment_type: "percent" as "percent" | "fixed",
+    adjustment_value: "15.00",
+    max_adjustment: "",
+    priority: 10,
+    stackable: false,
+    weekdays: [1, 2] as number[],
+    window_start: "11:00",
+    window_end: "15:00",
+    use_time_window: true,
+    max_notice_hours: "2.0",
+    min_subtotal: "",
+    valid_from: "",
+    valid_to: "",
+    is_active: true,
+  });
 
   // Dialogs
   const [serviceModalOpen, setServiceModalOpen] = useState(false);
@@ -197,6 +247,15 @@ export default function ServicesPage() {
           bsData.forEach((bs) => map.set(bs.service_id, bs));
           setBranchServices(map);
         }
+      }
+
+      // 4. Fetch Pricing Rules
+      const rulesUrl = activeBranch
+        ? `${API_BASE_URL}/pricing/rules?branch_id=${activeBranch.id}`
+        : `${API_BASE_URL}/pricing/rules`;
+      const rulesRes = await fetchWithBranch(rulesUrl);
+      if (rulesRes.ok) {
+        setPricingRules(await rulesRes.json());
       }
     } catch (err) {
       showToast("Failed to load service catalogue data.", "error", "Network Error");
@@ -496,6 +555,169 @@ export default function ServicesPage() {
     }
   };
 
+  // =========================================================================
+  // PRICING RULES HANDLERS
+  // =========================================================================
+  const openCreateRuleModal = () => {
+    setEditingRule(null);
+    setRuleForm({
+      name: "",
+      rule_type: "off_peak_discount",
+      description: "",
+      scope: activeBranch ? "branch" : "org",
+      adjustment_type: "percent",
+      adjustment_value: "15.00",
+      max_adjustment: "",
+      priority: 10,
+      stackable: false,
+      weekdays: [1, 2],
+      window_start: "11:00",
+      window_end: "15:00",
+      use_time_window: true,
+      max_notice_hours: "2.0",
+      min_subtotal: "",
+      valid_from: "",
+      valid_to: "",
+      is_active: true,
+    });
+    setRuleModalOpen(true);
+  };
+
+  const openEditRuleModal = (rule: PricingRuleItem) => {
+    setEditingRule(rule);
+    const cond = rule.conditions || {};
+    const firstWindow =
+      Array.isArray(cond.time_windows) && cond.time_windows.length > 0
+        ? cond.time_windows[0]
+        : null;
+    setRuleForm({
+      name: rule.name,
+      rule_type: rule.rule_type,
+      description: rule.description || "",
+      scope: rule.branch_id ? "branch" : "org",
+      adjustment_type: rule.adjustment_type,
+      adjustment_value: String(rule.adjustment_value),
+      max_adjustment: rule.max_adjustment ? String(rule.max_adjustment) : "",
+      priority: rule.priority,
+      stackable: rule.stackable,
+      weekdays: Array.isArray(cond.weekdays) ? cond.weekdays : [],
+      window_start: firstWindow?.start || "11:00",
+      window_end: firstWindow?.end || "15:00",
+      use_time_window: Boolean(firstWindow),
+      max_notice_hours: cond.max_notice_hours ? String(cond.max_notice_hours) : "2.0",
+      min_subtotal: cond.min_subtotal ? String(cond.min_subtotal) : "",
+      valid_from: rule.valid_from || "",
+      valid_to: rule.valid_to || "",
+      is_active: rule.is_active,
+    });
+    setRuleModalOpen(true);
+  };
+
+  const handleSaveRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ruleForm.name.trim()) {
+      showToast("Please provide a pricing rule name.", "warning", "Missing Name");
+      return;
+    }
+
+    const conditions: Record<string, any> = {};
+    if (ruleForm.weekdays.length > 0) {
+      conditions.weekdays = ruleForm.weekdays;
+    }
+    if (ruleForm.rule_type !== "surge_urgent" && ruleForm.use_time_window) {
+      conditions.time_windows = [{ start: ruleForm.window_start, end: ruleForm.window_end }];
+    }
+    if (ruleForm.rule_type === "surge_urgent") {
+      conditions.max_notice_hours = parseFloat(ruleForm.max_notice_hours || "2.0");
+    }
+    if (ruleForm.min_subtotal.trim()) {
+      conditions.min_subtotal = parseFloat(ruleForm.min_subtotal);
+    }
+
+    const payload: Record<string, any> = {
+      name: ruleForm.name.trim(),
+      branch_id: ruleForm.scope === "branch" && activeBranch ? activeBranch.id : null,
+      rule_type: ruleForm.rule_type,
+      description: ruleForm.description.trim() || null,
+      conditions,
+      adjustment_type: ruleForm.adjustment_type,
+      adjustment_value: parseFloat(ruleForm.adjustment_value || "0").toFixed(2),
+      max_adjustment: ruleForm.max_adjustment.trim()
+        ? parseFloat(ruleForm.max_adjustment).toFixed(2)
+        : null,
+      priority: Number(ruleForm.priority),
+      stackable: ruleForm.stackable,
+      valid_from: ruleForm.valid_from || null,
+      valid_to: ruleForm.valid_to || null,
+      is_active: ruleForm.is_active,
+    };
+
+    setIsSubmitting(true);
+    try {
+      const url = editingRule
+        ? `${API_BASE_URL}/pricing/rules/${editingRule.id}`
+        : `${API_BASE_URL}/pricing/rules`;
+      const method = editingRule ? "PATCH" : "POST";
+      const res = await fetchWithBranch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.message || "Failed to save pricing rule.", "error", "Rule Error");
+        return;
+      }
+
+      showToast(
+        `'${payload.name}' saved. New bookings will automatically evaluate this rule.`,
+        "success",
+        editingRule ? "Pricing Rule Updated" : "Pricing Rule Created"
+      );
+      setRuleModalOpen(false);
+      loadCatalogueData();
+    } catch {
+      showToast("Network error saving pricing rule.", "error", "Save Failed");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleRuleActive = async (rule: PricingRuleItem) => {
+    try {
+      const res = await fetchWithBranch(`${API_BASE_URL}/pricing/rules/${rule.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_active: !rule.is_active }),
+      });
+      if (res.ok) {
+        showToast(
+          `Rule '${rule.name}' ${!rule.is_active ? "activated" : "paused"}. Past bookings remain locked.`,
+          "info",
+          "Rule Updated"
+        );
+        loadCatalogueData();
+      }
+    } catch {
+      showToast("Failed to update rule status.", "error", "Error");
+    }
+  };
+
+  const handleDeleteRule = async (rule: PricingRuleItem) => {
+    try {
+      const res = await fetchWithBranch(`${API_BASE_URL}/pricing/rules/${rule.id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        showToast(`Deleted rule '${rule.name}'.`, "info", "Rule Removed");
+        loadCatalogueData();
+      }
+    } catch {
+      showToast("Failed to delete rule.", "error", "Error");
+    }
+  };
+
   // Icon helper
   const renderCategoryIcon = (icon: string) => {
     switch (icon?.toLowerCase()) {
@@ -615,7 +837,177 @@ export default function ServicesPage() {
         </div>
       )}
 
-      {/* 4. Filter Toolbar */}
+      {/* View Tabs: Catalogue vs Dynamic Pricing Rules */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          onClick={() => setActiveTab("catalogue")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
+            activeTab === "catalogue"
+              ? "bg-rose-600 text-white shadow-sm"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Scissors className="w-3.5 h-3.5" />
+          Catalogue & Branch Rates ({services.length})
+        </button>
+        <button
+          onClick={() => setActiveTab("pricing_rules")}
+          className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors ${
+            activeTab === "pricing_rules"
+              ? "bg-rose-600 text-white shadow-sm"
+              : "text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Percent className="w-3.5 h-3.5" />
+          Dynamic Pricing Rules ({pricingRules.length})
+        </button>
+      </div>
+
+      {activeTab === "pricing_rules" && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Zap className="w-4 h-4 text-rose-600" />
+                Off-Peak Discounts & Urgent Surge Pricing
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Rules are evaluated by priority rank at booking quote time and sealed into an immutable pricing snapshot so existing bookings are never altered.
+              </p>
+            </div>
+            {canManage && (
+              <Button
+                size="sm"
+                onClick={openCreateRuleModal}
+                className="bg-rose-600 hover:bg-rose-700 text-white shrink-0"
+              >
+                <Plus className="w-4 h-4 mr-1.5" />
+                New Pricing Rule
+              </Button>
+            )}
+          </div>
+
+          {pricingRules.length === 0 ? (
+            <EmptyState
+              icon={<Tag className="w-8 h-8 text-slate-400" />}
+              title="No dynamic pricing rules configured"
+              description="Create off-peak afternoon discounts or short-notice urgent booking surges for your salon."
+              actionLabel={canManage ? "Create First Pricing Rule" : undefined}
+              onAction={canManage ? openCreateRuleModal : undefined}
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {pricingRules.map((rule) => {
+                const isDiscount = rule.rule_type === "off_peak_discount" || rule.rule_type === "promotional";
+                const cond = rule.conditions || {};
+                return (
+                  <Card key={rule.id} className="border-slate-200 shadow-sm">
+                    <CardContent className="p-4 space-y-3 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm text-slate-900">{rule.name}</span>
+                            <Badge variant={rule.is_active ? "success" : "muted"}>
+                              {rule.is_active ? "Active" : "Paused"}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            <Badge variant={isDiscount ? "primary" : "warning"} className="text-[10px]">
+                              {rule.rule_type}
+                            </Badge>
+                            <span className="text-[11px] font-mono bg-slate-100 px-1.5 py-0.5 rounded">
+                              Priority: {rule.priority}
+                            </span>
+                            <span className="text-[11px] bg-slate-100 px-1.5 py-0.5 rounded">
+                              {rule.stackable ? "Stackable" : "Exclusive (Top Priority Wins)"}
+                            </span>
+                            <span className="text-[11px] text-slate-500">
+                              {rule.branch_id ? "Branch-Specific" : "Org-Wide"}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right font-mono font-black text-base">
+                          <span className={isDiscount ? "text-emerald-600" : "text-amber-600"}>
+                            {isDiscount ? "-" : "+"}
+                            {rule.adjustment_type === "percent"
+                              ? `${rule.adjustment_value}%`
+                              : `₹${rule.adjustment_value}`}
+                          </span>
+                          {rule.max_adjustment && (
+                            <div className="text-[10px] font-normal text-slate-500">
+                              Cap: ₹{rule.max_adjustment}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {rule.description && <p className="text-slate-600">{rule.description}</p>}
+
+                      <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 space-y-1 text-[11px] text-slate-600">
+                        {Array.isArray(cond.weekdays) && cond.weekdays.length > 0 && (
+                          <div>
+                            <strong>Days:</strong>{" "}
+                            {cond.weekdays.map((d: number) => WEEKDAY_LABELS[d] ?? d).join(", ")}
+                          </div>
+                        )}
+                        {Array.isArray(cond.time_windows) && cond.time_windows.length > 0 && (
+                          <div>
+                            <strong>Window:</strong> {cond.time_windows[0].start} – {cond.time_windows[0].end}
+                          </div>
+                        )}
+                        {cond.max_notice_hours !== undefined && (
+                          <div>
+                            <strong>Short-Notice Threshold:</strong> &le; {cond.max_notice_hours} hours before slot
+                          </div>
+                        )}
+                        {cond.min_subtotal && (
+                          <div>
+                            <strong>Min Subtotal:</strong> ₹{cond.min_subtotal}
+                          </div>
+                        )}
+                      </div>
+
+                      {canManage && (
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleToggleRuleActive(rule)}
+                            className="h-7 text-[11px]"
+                          >
+                            {rule.is_active ? "Pause" : "Activate"}
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openEditRuleModal(rule)}
+                            className="h-7 text-[11px]"
+                          >
+                            <Edit3 className="w-3 h-3 mr-1" /> Edit
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleDeleteRule(rule)}
+                            className="h-7 text-[11px] text-rose-600 border-rose-200 hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </Button>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === "catalogue" && (
+        <>
+          {/* 4. Filter Toolbar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm space-y-3">
         {/* Category Pills Bar */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-thin">
@@ -896,6 +1288,8 @@ export default function ServicesPage() {
             </table>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* =========================================================================
@@ -1440,6 +1834,233 @@ export default function ServicesPage() {
             </Button>
           </div>
         </div>
+      </Dialog>
+
+      {/* =========================================================================
+          DIALOG 6: CREATE / EDIT DYNAMIC PRICING RULE
+         ========================================================================= */}
+      <Dialog
+        isOpen={ruleModalOpen}
+        onClose={() => setRuleModalOpen(false)}
+        title={editingRule ? "Edit Pricing Rule" : "Create Dynamic Pricing Rule"}
+        description="Configure off-peak discounts or urgent short-notice surge rules evaluated in booking quotes."
+        className="max-w-xl"
+      >
+        <form onSubmit={handleSaveRule} className="space-y-4 pt-2 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Rule Name *</label>
+              <Input
+                placeholder="e.g., Weekday Afternoon Off-Peak 15%"
+                value={ruleForm.name}
+                onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Rule Type *</label>
+              <select
+                value={ruleForm.rule_type}
+                onChange={(e: any) => setRuleForm({ ...ruleForm, rule_type: e.target.value })}
+                className="w-full rounded-md border border-slate-200 px-3 py-2 bg-white text-slate-800"
+              >
+                <option value="off_peak_discount">Off-Peak Discount</option>
+                <option value="surge_urgent">Urgent Short-Notice Surge</option>
+                <option value="promotional">Promotional Discount</option>
+                <option value="custom">Custom Rule</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Adjustment Type</label>
+              <select
+                value={ruleForm.adjustment_type}
+                onChange={(e: any) => setRuleForm({ ...ruleForm, adjustment_type: e.target.value })}
+                className="w-full rounded-md border border-slate-200 px-3 py-2 bg-white text-slate-800"
+              >
+                <option value="percent">Percentage (%)</option>
+                <option value="fixed">Fixed (₹)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Value *</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                value={ruleForm.adjustment_value}
+                onChange={(e) => setRuleForm({ ...ruleForm, adjustment_value: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Max Cap (₹ optional)</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="No cap"
+                value={ruleForm.max_adjustment}
+                onChange={(e) => setRuleForm({ ...ruleForm, max_adjustment: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Priority Rank</label>
+              <Input
+                type="number"
+                value={ruleForm.priority}
+                onChange={(e) => setRuleForm({ ...ruleForm, priority: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Applies To</label>
+              <select
+                value={ruleForm.scope}
+                onChange={(e: any) => setRuleForm({ ...ruleForm, scope: e.target.value })}
+                className="w-full rounded-md border border-slate-200 px-3 py-2 bg-white text-slate-800"
+              >
+                {activeBranch && <option value="branch">Current Branch Only</option>}
+                <option value="org">All Branches (Org-Wide)</option>
+              </select>
+            </div>
+            <div className="flex items-end pb-2">
+              <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={ruleForm.stackable}
+                  onChange={(e) => setRuleForm({ ...ruleForm, stackable: e.target.checked })}
+                />
+                Stackable with other rules
+              </label>
+            </div>
+          </div>
+
+          {/* Weekday Selector */}
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1.5">
+              Matching Weekdays (leave empty for all days)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {WEEKDAY_LABELS.map((day, idx) => {
+                const selected = ruleForm.weekdays.includes(idx);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => {
+                      const next = selected
+                        ? ruleForm.weekdays.filter((d) => d !== idx)
+                        : [...ruleForm.weekdays, idx].sort();
+                      setRuleForm({ ...ruleForm, weekdays: next });
+                    }}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                      selected
+                        ? "bg-rose-600 text-white border-rose-600"
+                        : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Condition Specifics */}
+          {ruleForm.rule_type === "surge_urgent" ? (
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Notice Threshold (Hours Before Appointment)
+              </label>
+              <Input
+                type="number"
+                step="0.5"
+                min="0.5"
+                value={ruleForm.max_notice_hours}
+                onChange={(e) => setRuleForm({ ...ruleForm, max_notice_hours: e.target.value })}
+              />
+            </div>
+          ) : (
+            <div className="space-y-2 p-3 rounded-lg bg-slate-50 border border-slate-200/70">
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ruleForm.use_time_window}
+                  onChange={(e) => setRuleForm({ ...ruleForm, use_time_window: e.target.checked })}
+                />
+                Restrict to off-peak time window
+              </label>
+              {ruleForm.use_time_window && (
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-0.5">Start Time</label>
+                    <Input
+                      type="time"
+                      value={ruleForm.window_start}
+                      onChange={(e) => setRuleForm({ ...ruleForm, window_start: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-0.5">End Time</label>
+                    <Input
+                      type="time"
+                      value={ruleForm.window_end}
+                      onChange={(e) => setRuleForm({ ...ruleForm, window_end: e.target.value })}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Valid From (Optional)</label>
+              <Input
+                type="date"
+                value={ruleForm.valid_from}
+                onChange={(e) => setRuleForm({ ...ruleForm, valid_from: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Valid To (Optional)</label>
+              <Input
+                type="date"
+                value={ruleForm.valid_to}
+                onChange={(e) => setRuleForm({ ...ruleForm, valid_to: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+            <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ruleForm.is_active}
+                onChange={(e) => setRuleForm({ ...ruleForm, is_active: e.target.checked })}
+              />
+              Rule is active immediately
+            </label>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setRuleModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                isLoading={isSubmitting}
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+              >
+                {editingRule ? "Update Rule" : "Save Pricing Rule"}
+              </Button>
+            </div>
+          </div>
+        </form>
       </Dialog>
     </div>
   );

@@ -42,6 +42,7 @@ function CheckoutStatusContent() {
   const [payment, setPayment] = useState<PublicPaymentStatus | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -89,6 +90,47 @@ function CheckoutStatusContent() {
       setErrorMsg("Unable to contact payment verification service.");
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleRetryPaymentLink = async () => {
+    if (!payment?.appointment_id) return;
+    setIsRetrying(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/payments/advance-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointment_id: payment.appointment_id,
+          retry_failed: true,
+        }),
+      });
+      if (res.ok) {
+        const newPay = await res.json();
+        if (newPay.payment_url) {
+          window.location.href = newPay.payment_url;
+          return;
+        }
+        setPayment({
+          payment_id: newPay.id,
+          appointment_id: newPay.appointment_id,
+          status: newPay.status,
+          amount: newPay.amount,
+          currency: newPay.currency,
+          gateway: newPay.gateway,
+          gateway_link_id: newPay.gateway_link_id,
+          payment_url: newPay.payment_url,
+          expires_at: newPay.expires_at,
+        });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(err?.message || "Unable to generate a retry payment link.");
+      }
+    } catch {
+      setErrorMsg("Network error creating retry payment link.");
+    } finally {
+      setIsRetrying(false);
     }
   };
 
@@ -197,6 +239,18 @@ function CheckoutStatusContent() {
                 )}
 
                 <div className="flex flex-col gap-2 pt-2">
+                  {(payment.status === "failed" || payment.status === "expired") &&
+                    payment.appointment_id && (
+                      <Button
+                        size="sm"
+                        onClick={handleRetryPaymentLink}
+                        isLoading={isRetrying}
+                        className="w-full gap-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Retry Deposit Payment Link
+                      </Button>
+                    )}
                   <Button
                     size="sm"
                     onClick={handleSyncWithGateway}

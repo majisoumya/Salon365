@@ -16,6 +16,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   XCircle,
+  Plus,
+  Link2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -135,6 +137,19 @@ export default function PaymentsDashboardPage() {
   const [resolveTarget, setResolveTarget] = useState<ReconException | null>(null);
   const [resolveNote, setResolveNote] = useState<string>("");
   const [isResolving, setIsResolving] = useState<boolean>(false);
+
+  // Counter / Offline Payment Recording Modal
+  const [offlineModalOpen, setOfflineModalOpen] = useState<boolean>(false);
+  const [unpaidAppointments, setUnpaidAppointments] = useState<
+    { id: string; customer_name?: string; primary_service_name?: string; balance_due: string; status: string }[]
+  >([]);
+  const [offlineForm, setOfflineForm] = useState({
+    appointmentId: "",
+    amount: "",
+    method: "upi" as "cash" | "upi" | "card" | "pos",
+    notes: "",
+  });
+  const [isSubmittingOffline, setIsSubmittingOffline] = useState<boolean>(false);
 
   const loadData = useCallback(async () => {
     if (!token || !canRead) {
@@ -264,6 +279,98 @@ export default function PaymentsDashboardPage() {
     }
   };
 
+  const openOfflineModal = async () => {
+    if (!token) return;
+    setOfflineModalOpen(true);
+    try {
+      const params = new URLSearchParams({ limit: "50" });
+      if (currentBranch?.id) params.set("branch_id", currentBranch.id);
+      const res = await fetch(`${API_BASE_URL}/appointments?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const appts: any[] = await res.json();
+        const due = appts.filter(
+          (a) => parseFloat(a.balance_due || "0") > 0 && !["cancelled", "no_show", "expired"].includes(a.status)
+        );
+        setUnpaidAppointments(due);
+        if (due.length > 0) {
+          setOfflineForm((prev) => ({
+            ...prev,
+            appointmentId: due[0].id,
+            amount: String(due[0].balance_due),
+          }));
+        }
+      }
+    } catch {
+      showToast("Unable to load appointments with open balances.", "error", "Error");
+    }
+  };
+
+  const handleSubmitOfflinePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !offlineForm.appointmentId) return;
+    setIsSubmittingOffline(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/payments/record-offline`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          appointment_id: offlineForm.appointmentId,
+          amount: parseFloat(offlineForm.amount),
+          method: offlineForm.method,
+          notes: offlineForm.notes.trim() || undefined,
+        }),
+      });
+      if (res.ok) {
+        showToast("Counter payment recorded and booking balance updated.", "success", "Settled");
+        setOfflineModalOpen(false);
+        loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.message || "Failed to record payment.", "error", "Settlement Error");
+      }
+    } catch {
+      showToast("Network error recording payment.", "error", "Error");
+    } finally {
+      setIsSubmittingOffline(false);
+    }
+  };
+
+  const handleRetryAdvanceLink = async (appointmentId: string) => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/payments/advance-link`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          appointment_id: appointmentId,
+          retry_failed: true,
+        }),
+      });
+      if (res.ok) {
+        const newPay = await res.json();
+        showToast(
+          `New attempt #${newPay.attempt_no} created: ${newPay.payment_url}`,
+          "success",
+          "Retry Link Created"
+        );
+        loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.message || "Could not create retry link.", "error", "Retry Failed");
+      }
+    } catch {
+      showToast("Network error creating retry payment link.", "error", "Error");
+    }
+  };
+
   const handleSubmitRefund = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !refundTarget) return;
@@ -357,6 +464,11 @@ export default function PaymentsDashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {(canRecord || isOwner || hasPermission("appointments.write")) && (
+            <Button size="sm" onClick={openOfflineModal} className="text-xs gap-1.5">
+              <Plus className="w-3.5 h-3.5" /> Record Counter Payment
+            </Button>
+          )}
           {canRecord && (
             <Button variant="outline" size="sm" onClick={handleExpireStale} className="text-xs gap-1.5">
               <Clock className="w-3.5 h-3.5" /> Expire Overdue Links
@@ -533,6 +645,18 @@ export default function PaymentsDashboardPage() {
                               <RefreshCw className="w-3 h-3" /> Sync
                             </Button>
                           )}
+                          {["failed", "expired"].includes(p.status) &&
+                            p.purpose === "advance" &&
+                            p.appointment_id && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleRetryAdvanceLink(p.appointment_id!)}
+                                className="h-7 text-[11px] text-amber-700 border-amber-300 hover:bg-amber-50 gap-1"
+                              >
+                                <Link2 className="w-3 h-3" /> Retry Link
+                              </Button>
+                            )}
                           {canRecord &&
                             ["paid", "partially_refunded"].includes(p.status) &&
                             refundable > 0 && (
@@ -739,6 +863,99 @@ export default function PaymentsDashboardPage() {
             </Button>
             <Button type="submit" size="sm" isLoading={isResolving}>
               Mark Resolved
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Record Counter / Offline Payment Modal */}
+      <Dialog
+        isOpen={offlineModalOpen}
+        onClose={() => setOfflineModalOpen(false)}
+        title="Record Counter / POS Payment"
+        description="Record an in-person Cash, UPI, Card, or POS settlement against an appointment with an open balance."
+        className="max-w-md"
+      >
+        <form onSubmit={handleSubmitOfflinePayment} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">Appointment with Open Balance *</label>
+            {unpaidAppointments.length === 0 ? (
+              <div className="p-3 rounded-lg bg-muted text-muted-foreground">
+                No active appointments with pending balances found for this branch.
+              </div>
+            ) : (
+              <select
+                value={offlineForm.appointmentId}
+                onChange={(e) => {
+                  const chosen = unpaidAppointments.find((a) => a.id === e.target.value);
+                  setOfflineForm({
+                    ...offlineForm,
+                    appointmentId: e.target.value,
+                    amount: chosen ? String(chosen.balance_due) : offlineForm.amount,
+                  });
+                }}
+                required
+                className="w-full rounded-md border border-border bg-card px-2.5 py-2 text-foreground"
+              >
+                {unpaidAppointments.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.customer_name || "Client"} — {a.primary_service_name || "Visit"} (Due: ₹
+                    {a.balance_due})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Amount (INR) *</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={offlineForm.amount}
+                onChange={(e) => setOfflineForm({ ...offlineForm, amount: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Method *</label>
+              <select
+                value={offlineForm.method}
+                onChange={(e: any) => setOfflineForm({ ...offlineForm, method: e.target.value })}
+                className="w-full rounded-md border border-border bg-card px-2.5 py-2 text-foreground"
+              >
+                <option value="upi">UPI</option>
+                <option value="cash">Cash</option>
+                <option value="card">Card</option>
+                <option value="pos">POS</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Notes / Receipt Reference</label>
+            <Input
+              placeholder="e.g., Counter POS batch #44"
+              value={offlineForm.notes}
+              onChange={(e) => setOfflineForm({ ...offlineForm, notes: e.target.value })}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setOfflineModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              isLoading={isSubmittingOffline}
+              disabled={!offlineForm.appointmentId}
+            >
+              Confirm Settlement
             </Button>
           </div>
         </form>

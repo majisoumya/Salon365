@@ -277,7 +277,9 @@ class AvailabilityService:
             )
             leaves = leave_res.scalars().all()
             for l in leaves:
-                free_intervals = subtract_interval(free_intervals, (l.start_time, l.end_time))
+                l_start = l.start_time.replace(tzinfo=timezone.utc) if l.start_time.tzinfo is None else l.start_time
+                l_end = l.end_time.replace(tzinfo=timezone.utc) if l.end_time.tzinfo is None else l.end_time
+                free_intervals = subtract_interval(free_intervals, (l_start, l_end))
 
             # Subtract existing bookings & active holds
             # Query appointment_services overlapping this day

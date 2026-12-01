@@ -1,12 +1,13 @@
 """Service Catalogue Domain Models: Categories, Services, Branch Services, and Pricing."""
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -185,8 +186,10 @@ class ServicePrice(Base, TimestampMixin):
         index=True,
     )
     price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
-    valid_from: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
-    valid_to: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    valid_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    valid_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         CheckConstraint("price >= 0", name="chk_service_prices_non_negative"),

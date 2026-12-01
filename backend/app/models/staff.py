@@ -1,12 +1,13 @@
 """Staff Domain Models: Profiles, Working Hours, Breaks, Leave, and Service Assignments."""
 
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from typing import List, Optional
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Date,
+    DateTime,
     ForeignKey,
     Index,
     Integer,
@@ -130,8 +131,8 @@ class StaffLeave(Base, TimestampMixin):
         nullable=False,
         index=True,
     )
-    start_time: Mapped[datetime] = mapped_column(nullable=False)
-    end_time: Mapped[datetime] = mapped_column(nullable=False)
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
         String(20), default="approved", nullable=False, comment="'approved', 'pending', 'rejected', 'cancelled'"
@@ -169,7 +170,9 @@ class StaffService(Base):
     duration_override_min: Mapped[Optional[int]] = mapped_column(
         Integer, nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(nullable=False, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
 
     __table_args__ = (
         CheckConstraint(

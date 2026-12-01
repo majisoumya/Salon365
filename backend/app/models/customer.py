@@ -1,7 +1,7 @@
 """Customer Domain Models: Centralized Profiles, Preferences, Staff Notes and Consent Tracking."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from sqlalchemy import (
     Boolean,
@@ -94,7 +94,9 @@ class CustomerPreference(Base):
     communication_channel: Mapped[str] = mapped_column(
         String(30), default="whatsapp", nullable=False
     )
-    updated_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
 
     # Relationships
     customer: Mapped["Customer"] = relationship("Customer", back_populates="preferences")

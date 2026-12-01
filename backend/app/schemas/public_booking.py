@@ -29,6 +29,7 @@ class PublicBookingCreate(BaseModel):
     allergies_sensitivities: Optional[str] = Field(None, max_length=500)
     marketing_opt_in: bool = Field(default=False, description="Explicit promotional marketing consent")
     whatsapp_opt_in: bool = Field(default=True, description="Transactional WhatsApp booking confirmations")
+    use_wallet: bool = Field(default=False, description="Apply eligible customer wallet credits FEFO")
     idempotency_key: Optional[str] = Field(None, max_length=100)
 
     @field_validator("phone")
@@ -71,6 +72,7 @@ class PublicBookingResponse(BaseModel):
     grand_total: Decimal = Decimal("0.00")
     advance_required: Decimal
     advance_paid: Decimal
+    wallet_applied: Decimal = Decimal("0.00")
     balance_due: Decimal
     deposit_policy_note: str
     calendar_ics: str

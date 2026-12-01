@@ -91,6 +91,7 @@ class QuoteRequest(BaseModel):
     branch_id: uuid.UUID
     services: List[QuoteRequestItem] = Field(..., min_length=1)
     customer_id: Optional[uuid.UUID] = None
+    use_wallet: bool = False
     promo_code: Optional[str] = None
     as_of: Optional[datetime] = Field(
         None, description="Reference timestamp for calculating surge notice delta; defaults to now"
@@ -125,6 +126,9 @@ class PricingQuote(BaseModel):
     grand_total: Decimal
     advance_required: Decimal
     advance_paid: Decimal = Decimal("0.00")
+    wallet_available: Decimal = Decimal("0.00")
+    wallet_applied: Decimal = Decimal("0.00")
+    payable_now: Decimal = Decimal("0.00")
     balance_due: Decimal
     line_items: List[QuoteLineItem]
     applied_rules: List[AppliedRuleSummary]

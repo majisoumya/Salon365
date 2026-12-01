@@ -24,6 +24,7 @@ class AppointmentCreate(BaseModel):
     source: Literal["web", "whatsapp", "dashboard", "walk_in"] = "dashboard"
     notes: Optional[str] = Field(None, max_length=1000)
     idempotency_key: Optional[str] = Field(None, max_length=100)
+    use_wallet: bool = Field(default=False, description="Apply available customer wallet credits FEFO")
     override_notice_restrictions: bool = Field(
         default=False,
         description="Allows managers/receptionists to book walk-ins on short notice.",

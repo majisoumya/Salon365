@@ -8,6 +8,9 @@ INSERT INTO permissions (code, module, description) VALUES
     ('users.manage', 'identity', 'Create, view, and manage staff users and branch role assignments'),
     ('roles.manage', 'identity', 'View and modify role permission matrices and definitions'),
     ('payments.read', 'payments', 'View payment transaction logs, invoices, and register summaries'),
+    ('wallet.read', 'wallet', 'View customer wallets, credit lots, and cancellation outcomes'),
+    ('wallet.adjust', 'wallet', 'Grant goodwill credits or manual debit adjustments to customer wallets'),
+    ('wallet.extend', 'wallet', 'Extend expiration dates of customer wallet credit lots'),
     ('conversations.read', 'inbox', 'Read customer WhatsApp conversations and chat history'),
     ('conversations.write', 'inbox', 'Send messages and reply to customers in live WhatsApp chat')
 ON CONFLICT (code) DO UPDATE SET

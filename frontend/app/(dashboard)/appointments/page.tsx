@@ -267,6 +267,7 @@ export default function AppointmentsPage() {
     notes: "",
     isSensitive: false,
     overrideRestrictions: false,
+    useWallet: true,
   });
 
   // Reschedule Modal
@@ -279,9 +280,23 @@ export default function AppointmentsPage() {
   });
   const [isRescheduleSubmitting, setIsRescheduleSubmitting] = useState<boolean>(false);
 
-  // Cancel Modal
+  // Cancel Modal + Step 17 Policy Preview
   const [cancelModalOpen, setCancelModalOpen] = useState<boolean>(false);
   const [cancelReason, setCancelReason] = useState<string>("Client requested cancellation");
+  const [cancelInitiatedBy, setCancelInitiatedBy] = useState<"customer" | "staff" | "salon">("customer");
+  const [cancelResolution, setCancelResolution] = useState<"wallet_credit" | "refund_to_source">("wallet_credit");
+  const [cancelForceMajeure, setCancelForceMajeure] = useState<boolean>(false);
+  const [cancelPreview, setCancelPreview] = useState<{
+    outcome: string;
+    hours_before_start: string;
+    total_committed_amount: string;
+    credited_amount: string;
+    refunded_amount: string;
+    forfeited_amount: string;
+    explanation: string;
+    credit_expires_at?: string | null;
+  } | null>(null);
+  const [isEvaluatingCancel, setIsEvaluatingCancel] = useState<boolean>(false);
   const [isCancelSubmitting, setIsCancelSubmitting] = useState<boolean>(false);
 
   // Live Pricing Quote Preview (Admin Manual Booking)
@@ -291,6 +306,9 @@ export default function AppointmentsPage() {
     surge_total: string;
     grand_total: string;
     advance_required: string;
+    wallet_available?: string;
+    wallet_applied?: string;
+    payable_now?: string;
     balance_due: string;
     applied_rules: { rule_name: string; rule_type: string; calculated_amount: string }[];
   } | null>(null);
@@ -432,6 +450,8 @@ export default function AppointmentsPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             branch_id: currentBranch!.id,
+            customer_id: !bookingForm.newCustomer && bookingForm.customerId ? bookingForm.customerId : undefined,
+            use_wallet: !bookingForm.newCustomer && Boolean(bookingForm.customerId) && bookingForm.useWallet,
             services: [
               {
                 service_id: bookingForm.serviceId,
@@ -459,8 +479,54 @@ export default function AppointmentsPage() {
     currentBranch?.id,
     bookingForm.serviceId,
     bookingForm.staffId,
+    bookingForm.customerId,
+    bookingForm.newCustomer,
+    bookingForm.useWallet,
     bookingForm.timeSlot,
     selectedDate,
+    fetchWithBranch,
+    API_BASE_URL,
+  ]);
+
+  // Step 17: Live Cancellation Eligibility Preview Effect
+  useEffect(() => {
+    if (!cancelModalOpen || !selectedAppointmentId) {
+      setCancelPreview(null);
+      return;
+    }
+    let cancelled = false;
+    async function evaluateCancel() {
+      setIsEvaluatingCancel(true);
+      try {
+        const res = await fetchWithBranch(`${API_BASE_URL}/cancellations/evaluate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            appointment_id: selectedAppointmentId,
+            initiated_by: cancelInitiatedBy,
+            preferred_resolution: cancelResolution,
+            force_majeure_override: cancelForceMajeure,
+          }),
+        });
+        if (res.ok && !cancelled) {
+          setCancelPreview(await res.json());
+        }
+      } catch {
+        // Ignore silently
+      } finally {
+        if (!cancelled) setIsEvaluatingCancel(false);
+      }
+    }
+    evaluateCancel();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    cancelModalOpen,
+    selectedAppointmentId,
+    cancelInitiatedBy,
+    cancelResolution,
+    cancelForceMajeure,
     fetchWithBranch,
     API_BASE_URL,
   ]);
@@ -661,6 +727,7 @@ export default function AppointmentsPage() {
         customer_id: finalCustomerId,
         source: bookingForm.source,
         notes: bookingForm.notes.trim() || undefined,
+        use_wallet: !bookingForm.newCustomer && bookingForm.useWallet,
         override_notice_restrictions: bookingForm.overrideRestrictions,
         services: [
           {
@@ -746,17 +813,33 @@ export default function AppointmentsPage() {
 
   const handleCancelAppointment = async () => {
     if (!selectedAppointmentId) return;
+    if (cancelReason.trim().length < 3) {
+      showToast("Please provide a clear cancellation reason (min 3 chars).", "warning", "Reason Required");
+      return;
+    }
     setIsCancelSubmitting(true);
     try {
-      const res = await fetchWithBranch(
-        `${API_BASE_URL}/appointments/${selectedAppointmentId}?reason=${encodeURIComponent(cancelReason.trim())}`,
-        { method: "DELETE" }
-      );
+      const res = await fetchWithBranch(`${API_BASE_URL}/cancellations/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          appointment_id: selectedAppointmentId,
+          initiated_by: cancelInitiatedBy,
+          preferred_resolution: cancelResolution,
+          force_majeure_override: cancelForceMajeure,
+          reason: cancelReason.trim(),
+        }),
+      });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail?.message || errJson.message || "Failed to cancel appointment.");
+        throw new Error(errJson.detail?.message || errJson.message || "Failed to execute policy cancellation.");
       }
-      showToast("Appointment cancelled and stylist time slot released.", "success", "Cancelled");
+      const rec = await res.json();
+      showToast(
+        `Outcome: ${rec.outcome} (Credited ₹${rec.credited_amount}, Refunded ₹${rec.refunded_amount}, Forfeited ₹${rec.forfeited_amount}).`,
+        "success",
+        "Appointment Cancelled"
+      );
       setCancelModalOpen(false);
       setDetailModalOpen(false);
       fetchAppointments();
@@ -853,6 +936,7 @@ export default function AppointmentsPage() {
                   notes: "",
                   isSensitive: false,
                   overrideRestrictions: false,
+                  useWallet: false,
                 });
                 setBookingModalOpen(true);
               }}
@@ -1860,6 +1944,21 @@ export default function AppointmentsPage() {
                       <span className="font-mono">₹{bookingQuote.advance_required}</span>
                     </div>
                   )}
+                  {parseFloat(bookingQuote.wallet_available || "0") > 0 && (
+                    <div className="pt-1 border-t border-zinc-200/70 dark:border-zinc-700/60 space-y-1">
+                      <label className="flex items-center justify-between cursor-pointer text-emerald-700 dark:text-emerald-400 font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            checked={bookingForm.useWallet}
+                            onChange={(e) => setBookingForm({ ...bookingForm, useWallet: e.target.checked })}
+                          />
+                          Apply Customer Wallet (Avail: ₹{bookingQuote.wallet_available})
+                        </span>
+                        <span className="font-mono">-₹{bookingQuote.wallet_applied || "0.00"}</span>
+                      </label>
+                    </div>
+                  )}
                   <div className="flex justify-between font-bold text-zinc-900 dark:text-zinc-100 pt-1 border-t border-zinc-200 dark:border-zinc-700">
                     <span>Net Booking Total:</span>
                     <span className="font-mono">₹{bookingQuote.grand_total}</span>
@@ -1964,18 +2063,90 @@ export default function AppointmentsPage() {
       </Dialog>
 
       {/* ==================================================================== */}
-      {/* 8. CANCEL CONFIRMATION DIALOG */}
+      {/* 8. CANCEL CONFIRMATION DIALOG (WITH STEP 17 ELIGIBILITY PREVIEW) */}
       {/* ==================================================================== */}
       <Dialog
         isOpen={cancelModalOpen}
         onClose={() => setCancelModalOpen(false)}
-        title="Cancel Appointment"
-        description="Are you sure you want to cancel this visit? This will release the stylist's time slot so other clients can book it."
-        className="max-w-md"
+        title="Cancel Appointment & Evaluate Policy"
+        description="Review cancellation policy outcome, credit/refund split, or forfeiture before releasing the slot."
+        className="max-w-lg"
       >
-        <div className="space-y-4">
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">Initiated By</label>
+              <select
+                value={cancelInitiatedBy}
+                onChange={(e: any) => setCancelInitiatedBy(e.target.value)}
+                className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-2.5 py-1.5"
+              >
+                <option value="customer">Customer Request</option>
+                <option value="staff">Staff on Behalf of Client</option>
+                <option value="salon">Salon-Initiated (100% Return)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">Preferred Resolution</label>
+              <select
+                value={cancelResolution}
+                onChange={(e: any) => setCancelResolution(e.target.value)}
+                className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-2.5 py-1.5"
+              >
+                <option value="wallet_credit">Carry Forward to Wallet</option>
+                <option value="refund_to_source">Refund to Source (if eligible)</option>
+              </select>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer text-zinc-700 dark:text-zinc-300">
+            <input
+              type="checkbox"
+              checked={cancelForceMajeure}
+              onChange={(e) => setCancelForceMajeure(e.target.checked)}
+            />
+            Manager Force Majeure Override (100% return; reason mandatory)
+          </label>
+
+          {/* Policy Eligibility Dry-Run Output */}
+          <div className="p-3.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50 space-y-2">
+            <div className="flex items-center justify-between font-bold">
+              <span>Policy Outcome Preview</span>
+              {isEvaluatingCancel ? (
+                <span className="text-zinc-400">Evaluating...</span>
+              ) : (
+                cancelPreview && (
+                  <Badge variant={cancelPreview.outcome === "forfeit" ? "destructive" : "success"}>
+                    {cancelPreview.outcome}
+                  </Badge>
+                )
+              )}
+            </div>
+            {cancelPreview && (
+              <>
+                <div className="grid grid-cols-3 gap-2 font-mono pt-1 border-t border-zinc-200 dark:border-zinc-700">
+                  <div>
+                    <span className="text-[10px] text-zinc-500 block">Wallet Credit</span>
+                    <span className="font-bold text-emerald-600">₹{cancelPreview.credited_amount}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-zinc-500 block">Source Refund</span>
+                    <span className="font-bold text-blue-600">₹{cancelPreview.refunded_amount}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-zinc-500 block">Forfeited</span>
+                    <span className="font-bold text-rose-600">₹{cancelPreview.forfeited_amount}</span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  {cancelPreview.explanation}
+                </p>
+              </>
+            )}
+          </div>
+
           <div>
-            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+            <label className="block font-medium text-zinc-700 dark:text-zinc-300 mb-1">
               Cancellation Reason *
             </label>
             <input
@@ -1983,7 +2154,7 @@ export default function AppointmentsPage() {
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
               required
-              className="w-full text-xs rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-900 dark:text-zinc-100"
+              className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-3 py-2 text-zinc-900 dark:text-zinc-100"
             />
           </div>
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-200 dark:border-zinc-800">
@@ -1996,7 +2167,7 @@ export default function AppointmentsPage() {
               onClick={handleCancelAppointment}
               disabled={isCancelSubmitting}
             >
-              {isCancelSubmitting ? "Cancelling..." : "Yes, Cancel Visit"}
+              {isCancelSubmitting ? "Processing..." : "Confirm Cancellation"}
             </Button>
           </div>
         </div>

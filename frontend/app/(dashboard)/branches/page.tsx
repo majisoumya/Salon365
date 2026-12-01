@@ -61,6 +61,28 @@ export default function BranchesPage() {
     "whatsapp.business_hours_message": "",
   });
 
+  const [cancellationPolicy, setCancellationPolicy] = useState<{
+    windows: { hours_before_min: number; outcome: "wallet_credit" | "refund_to_source" | "forfeit" | "partial"; credit_percent: number }[];
+    refund_to_source_allowed: boolean;
+    no_show_outcome: "forfeit" | "wallet_credit";
+    credit_validity_days: number;
+    wallet_auto_apply: boolean;
+    wallet_max_apply_percent: number;
+    max_extension_days: number;
+  }>({
+    windows: [
+      { hours_before_min: 24, outcome: "wallet_credit", credit_percent: 100 },
+      { hours_before_min: 4, outcome: "wallet_credit", credit_percent: 50 },
+      { hours_before_min: 0, outcome: "forfeit", credit_percent: 0 },
+    ],
+    refund_to_source_allowed: true,
+    no_show_outcome: "forfeit",
+    credit_validity_days: 90,
+    wallet_auto_apply: true,
+    wallet_max_apply_percent: 100,
+    max_extension_days: 90,
+  });
+
   const [cloneSourceId, setCloneSourceId] = useState<string>("");
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newBranchData, setNewBranchData] = useState({
@@ -105,7 +127,7 @@ export default function BranchesPage() {
       setHoursForm(mappedHours);
       setClosures(selectedBranch.closures || []);
 
-      // Fetch branch effective settings
+      // Fetch branch effective settings & cancellation policy
       if (token) {
         fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/settings`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -116,6 +138,17 @@ export default function BranchesPage() {
               ...prev,
               ...data,
             }));
+          })
+          .catch(() => {});
+
+        fetch(`${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranch.id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((pol) => {
+            if (pol && Array.isArray(pol.windows)) {
+              setCancellationPolicy(pol);
+            }
           })
           .catch(() => {});
       }
@@ -254,6 +287,38 @@ export default function BranchesPage() {
       }
 
       setStatusMessage({ type: "success", text: "Operational business policies updated and persisted!" });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSaveCancellationPolicy = async () => {
+    if (!selectedBranch || !token) return;
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranch.id}`,
+        {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(cancellationPolicy),
+        }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.message || "Failed to update cancellation & wallet policy.");
+      }
+      setCancellationPolicy(await res.json());
+      setStatusMessage({
+        type: "success",
+        text: "Cancellation windows, carry-forward credit validity, and wallet rules saved!",
+      });
     } catch (err: any) {
       setStatusMessage({ type: "error", text: err.message });
     } finally {
@@ -785,6 +850,210 @@ export default function BranchesPage() {
                 <Save className="w-3.5 h-3.5" />
                 <span>Save Operational Policies</span>
               </button>
+
+              {/* Step 17: Cancellation Windows & Wallet Policy Builder */}
+              <div className="pt-6 mt-6 border-t border-border space-y-4">
+                <div>
+                  <h4 className="text-sm font-bold text-foreground">
+                    Cancellation Windows & Customer Wallet Policy
+                  </h4>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Snapshotted onto every new booking so future policy edits never alter existing appointments.
+                  </p>
+                </div>
+
+                {/* Windows Table */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-foreground">Time Notice Windows</label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCancellationPolicy({
+                          ...cancellationPolicy,
+                          windows: [
+                            ...cancellationPolicy.windows,
+                            { hours_before_min: 12, outcome: "wallet_credit", credit_percent: 75 },
+                          ],
+                        })
+                      }
+                      className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
+                    >
+                      <Plus className="w-3 h-3" /> Add Window
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {cancellationPolicy.windows.map((w, idx) => (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-muted/40 border border-border text-xs"
+                      >
+                        <div className="col-span-3">
+                          <span className="text-[10px] text-muted-foreground block">Min Hours Notice</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={w.hours_before_min}
+                            onChange={(e) => {
+                              const next = [...cancellationPolicy.windows];
+                              next[idx] = { ...next[idx], hours_before_min: Number(e.target.value) };
+                              setCancellationPolicy({ ...cancellationPolicy, windows: next });
+                            }}
+                            className="w-full px-2 py-1 rounded border border-border bg-background"
+                          />
+                        </div>
+                        <div className="col-span-5">
+                          <span className="text-[10px] text-muted-foreground block">Outcome</span>
+                          <select
+                            value={w.outcome}
+                            onChange={(e: any) => {
+                              const next = [...cancellationPolicy.windows];
+                              next[idx] = { ...next[idx], outcome: e.target.value };
+                              setCancellationPolicy({ ...cancellationPolicy, windows: next });
+                            }}
+                            className="w-full px-2 py-1 rounded border border-border bg-background"
+                          >
+                            <option value="wallet_credit">Wallet Credit Carry-Forward</option>
+                            <option value="refund_to_source">Refund to Source</option>
+                            <option value="partial">Partial Credit + Forfeit</option>
+                            <option value="forfeit">Forfeit Advance</option>
+                          </select>
+                        </div>
+                        <div className="col-span-3">
+                          <span className="text-[10px] text-muted-foreground block">Credit / Refund %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={w.credit_percent}
+                            onChange={(e) => {
+                              const next = [...cancellationPolicy.windows];
+                              next[idx] = { ...next[idx], credit_percent: Number(e.target.value) };
+                              setCancellationPolicy({ ...cancellationPolicy, windows: next });
+                            }}
+                            className="w-full px-2 py-1 rounded border border-border bg-background"
+                          />
+                        </div>
+                        <div className="col-span-1 text-right pt-3">
+                          {cancellationPolicy.windows.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = cancellationPolicy.windows.filter((_, i) => i !== idx);
+                                setCancellationPolicy({ ...cancellationPolicy, windows: next });
+                              }}
+                              className="text-rose-500 hover:text-rose-700"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-medium text-foreground">Carry-Forward Credit Validity (Days)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={730}
+                      value={cancellationPolicy.credit_validity_days}
+                      onChange={(e) =>
+                        setCancellationPolicy({
+                          ...cancellationPolicy,
+                          credit_validity_days: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-medium text-foreground">No-Show Policy Outcome</label>
+                    <select
+                      value={cancellationPolicy.no_show_outcome}
+                      onChange={(e: any) =>
+                        setCancellationPolicy({ ...cancellationPolicy, no_show_outcome: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                    >
+                      <option value="forfeit">Forfeit Advance Deposit</option>
+                      <option value="wallet_credit">Carry Forward to Wallet</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-medium text-foreground">Max Wallet Redemption (% of Total)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={cancellationPolicy.wallet_max_apply_percent}
+                      onChange={(e) =>
+                        setCancellationPolicy({
+                          ...cancellationPolicy,
+                          wallet_max_apply_percent: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-medium text-foreground">Max Staff Extension Limit (Days)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={cancellationPolicy.max_extension_days}
+                      onChange={(e) =>
+                        setCancellationPolicy({
+                          ...cancellationPolicy,
+                          max_extension_days: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border bg-background"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cancellationPolicy.wallet_auto_apply}
+                      onChange={(e) =>
+                        setCancellationPolicy({ ...cancellationPolicy, wallet_auto_apply: e.target.checked })
+                      }
+                    />
+                    Auto-suggest eligible wallet credit during booking checkout
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cancellationPolicy.refund_to_source_allowed}
+                      onChange={(e) =>
+                        setCancellationPolicy({
+                          ...cancellationPolicy,
+                          refund_to_source_allowed: e.target.checked,
+                        })
+                      }
+                    />
+                    Allow refund to source payment method when eligible
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSaveCancellationPolicy}
+                  disabled={isSubmitting}
+                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-all flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save Cancellation & Wallet Policy</span>
+                </button>
+              </div>
             </div>
           )}
 

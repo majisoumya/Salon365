@@ -74,6 +74,13 @@ MODULE_ROADMAP = [
         description="Payment links, webhook verification, offline counter payments, refunds, and settlement reconciliation.",
     ),
     ModuleStatusItem(
+        name="Wallets, Credits & Cancellation Policies",
+        path="/wallets",
+        status="live",
+        step="Step 17",
+        description="Configurable cancellation windows, advance forfeiture/carry-forward, FEFO wallet lots, expiry & extensions.",
+    ),
+    ModuleStatusItem(
         name="Inventory Management",
         path="/inventory",
         status="scheduled",

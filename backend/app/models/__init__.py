@@ -17,6 +17,7 @@ from app.models.payment import (
     Refund,
     WebhookEvent,
 )
+from app.models.wallet import CancellationRecord, Wallet, WalletTransaction
 
 __all__ = [
     "Base",
@@ -53,4 +54,7 @@ __all__ = [
     "WebhookEvent",
     "Refund",
     "PaymentReconciliationException",
+    "Wallet",
+    "WalletTransaction",
+    "CancellationRecord",
 ]

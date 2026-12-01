@@ -27,6 +27,8 @@ from app.api.v1.appointments import router as appointments_router
 from app.api.v1.public_booking import router as public_booking_router
 from app.api.v1.pricing import router as pricing_router
 from app.api.v1.payments import router as payments_router
+from app.api.v1.wallets import router as wallets_router
+from app.api.v1.cancellations import router as cancellations_router
 
 api_v1_router = APIRouter(prefix="/v1")
 api_v1_router.include_router(health_router)
@@ -52,3 +54,5 @@ api_v1_router.include_router(appointments_router)
 api_v1_router.include_router(public_booking_router)
 api_v1_router.include_router(pricing_router)
 api_v1_router.include_router(payments_router)
+api_v1_router.include_router(wallets_router)
+api_v1_router.include_router(cancellations_router)

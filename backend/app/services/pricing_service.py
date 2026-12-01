@@ -304,7 +304,30 @@ class PricingService:
             scaled_percent_advance = Decimal("0.00")
         advance_required = round_curr(min(fixed_advance_total + scaled_percent_advance, grand_total))
         advance_paid = Decimal("0.00")
-        balance_due = max(Decimal("0.00"), round_curr(grand_total - advance_required))
+
+        # Evaluate optional customer wallet credit application
+        wallet_available = Decimal("0.00")
+        wallet_applied = Decimal("0.00")
+        if request.customer_id:
+            from app.services.wallet_service import WalletService
+            from app.services.cancellation_service import CancellationService
+
+            wallet_available = await WalletService.get_available_balance(
+                db=db,
+                organization_id=organization_id,
+                customer_id=request.customer_id,
+                as_of=now_utc,
+            )
+            if request.use_wallet and wallet_available > Decimal("0.00"):
+                policy = await CancellationService.get_policy(
+                    db=db, organization_id=organization_id, branch_id=request.branch_id
+                )
+                max_pct = Decimal(str(policy.wallet_max_apply_percent)) / Decimal("100.00")
+                max_applicable = round_curr(grand_total * max_pct)
+                wallet_applied = round_curr(min(wallet_available, max_applicable, grand_total))
+
+        payable_now = max(Decimal("0.00"), round_curr(advance_required - wallet_applied))
+        balance_due = max(Decimal("0.00"), round_curr(grand_total - advance_required - wallet_applied))
 
         # 8. Immutable Pricing Snapshot
         pricing_snapshot = {
@@ -320,6 +343,8 @@ class PricingService:
             "grand_total": str(grand_total),
             "advance_required": str(advance_required),
             "advance_paid": str(advance_paid),
+            "wallet_applied": str(wallet_applied),
+            "payable_now": str(payable_now),
             "balance_due": str(balance_due),
             "notice_hours_at_booking": float(round(notice_hours, 2)),
             "line_items": [
@@ -356,6 +381,9 @@ class PricingService:
             grand_total=grand_total,
             advance_required=advance_required,
             advance_paid=advance_paid,
+            wallet_available=wallet_available,
+            wallet_applied=wallet_applied,
+            payable_now=payable_now,
             balance_due=balance_due,
             line_items=line_items,
             applied_rules=applied_rules,

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppException, NotFoundError, SlotUnavailableError
+from app.db.base import generate_uuid
 from app.models.appointment import (
     Appointment,
     AppointmentService as DBAppointmentService,
@@ -424,12 +425,17 @@ class BookingService:
         if not earliest_start or not latest_end:
             raise AppException("INVALID_TIMES", "Could not calculate appointment start and end times.")
 
-        # 5. Pricing Quote Calculation with Configurable Rules & Audit Snapshot
+        # 5. Pricing Quote Calculation & Policy Snapshot
+        from app.services.cancellation_service import CancellationService
+        from app.services.wallet_service import WalletService
+
         quote = await PricingService.calculate_quote(
             db=db,
             organization_id=organization_id,
             request=QuoteRequest(
                 branch_id=data.branch_id,
+                customer_id=data.customer_id if data.use_wallet else None,
+                use_wallet=data.use_wallet,
                 services=[
                     QuoteRequestItem(
                         service_id=item.service_id,
@@ -440,14 +446,37 @@ class BookingService:
                 ],
             ),
         )
+        policy = await CancellationService.get_policy(
+            db=db, organization_id=organization_id, branch_id=data.branch_id
+        )
 
         subtotal = quote.subtotal
         grand_total = quote.grand_total
-        advance_required = quote.advance_required
-        balance_due = grand_total  # Nothing paid yet upon booking creation
+        wallet_applied = quote.wallet_applied if data.use_wallet else Decimal("0.00")
+        advance_required = max(Decimal("0.00"), quote.advance_required - wallet_applied)
+        balance_due = max(Decimal("0.00"), grand_total - wallet_applied)
+
+        appt_id = generate_uuid()
+
+        if wallet_applied > Decimal("0.00"):
+            await WalletService.debit_wallet_fefo(
+                db=db,
+                organization_id=organization_id,
+                customer_id=data.customer_id,
+                amount=wallet_applied,
+                reason=f"Wallet credit applied toward booking #{str(appt_id)[:8]}",
+                tx_type="debit_booking",
+                branch_id=data.branch_id,
+                source_appointment_id=appt_id,
+                idempotency_key=f"appt_wallet:{appt_id}",
+                actor_type="user",
+                actor_id=user.id,
+                auto_commit=False,
+            )
 
         # 6. Build Appointment & Status History
         appointment = Appointment(
+            id=appt_id,
             organization_id=organization_id,
             branch_id=data.branch_id,
             customer_id=data.customer_id,
@@ -462,13 +491,10 @@ class BookingService:
             grand_total=grand_total,
             advance_required=advance_required,
             advance_paid=Decimal("0.00"),
-            wallet_applied=Decimal("0.00"),
+            wallet_applied=wallet_applied,
             balance_due=balance_due,
             pricing_snapshot=quote.pricing_snapshot,
-            cancellation_policy_snapshot={
-                "min_notice_hours": 2,
-                "allow_wallet_credit": True,
-            },
+            cancellation_policy_snapshot=policy.model_dump(mode="json"),
             notes=data.notes,
             idempotency_key=data.idempotency_key,
             version=1,

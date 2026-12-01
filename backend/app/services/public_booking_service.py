@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppException, NotFoundError, SlotUnavailableError
+from app.db.base import generate_uuid
 from app.models.appointment import (
     Appointment,
     AppointmentService as DBAppointmentService,
@@ -291,12 +292,17 @@ class PublicBookingService:
         if not earliest_start or not latest_end:
             raise AppException("INVALID_TIMES", "Could not calculate appointment start and end times.")
 
-        # 5. Dynamic Quote Calculation & Immutable Pricing Snapshot
+        # 5. Dynamic Quote Calculation, Wallet Application & Policy Snapshot
+        from app.services.cancellation_service import CancellationService
+        from app.services.wallet_service import WalletService
+
         quote = await PricingService.calculate_quote(
             db=db,
             organization_id=organization_id,
             request=QuoteRequest(
                 branch_id=data.branch_id,
+                customer_id=customer.id if data.use_wallet else None,
+                use_wallet=data.use_wallet,
                 services=[
                     QuoteRequestItem(
                         service_id=item.service_id,
@@ -307,20 +313,41 @@ class PublicBookingService:
                 ],
             ),
         )
+        policy = await CancellationService.get_policy(
+            db=db, organization_id=organization_id, branch_id=data.branch_id
+        )
 
         subtotal = quote.subtotal
         grand_total = quote.grand_total
-        advance_required = quote.advance_required
+        wallet_applied = quote.wallet_applied if data.use_wallet else Decimal("0.00")
+        advance_required = max(Decimal("0.00"), quote.advance_required - wallet_applied)
         advance_paid = Decimal("0.00")  # Explicitly ZERO. Never falsely marked as paid!
-        balance_due = grand_total - advance_paid
+        balance_due = max(Decimal("0.00"), grand_total - advance_paid - wallet_applied)
 
         # Status determination:
-        # If advance deposit is required, mark as 'pending_payment'
-        # If zero deposit required, mark as 'confirmed'
+        # If remaining advance deposit after wallet credit > 0, mark as 'pending_payment'
+        # Otherwise, mark as 'confirmed'
         initial_status = "pending_payment" if advance_required > Decimal("0.00") else "confirmed"
+
+        appt_id = generate_uuid()
+        if wallet_applied > Decimal("0.00"):
+            await WalletService.debit_wallet_fefo(
+                db=db,
+                organization_id=organization_id,
+                customer_id=customer.id,
+                amount=wallet_applied,
+                reason=f"Wallet credit applied toward online booking #{str(appt_id)[:8]}",
+                tx_type="debit_booking",
+                branch_id=data.branch_id,
+                source_appointment_id=appt_id,
+                idempotency_key=f"appt_wallet:{appt_id}",
+                actor_type="customer",
+                auto_commit=False,
+            )
 
         # 6. Insert Appointment
         appointment = Appointment(
+            id=appt_id,
             organization_id=organization_id,
             branch_id=data.branch_id,
             customer_id=customer.id,
@@ -335,13 +362,10 @@ class PublicBookingService:
             grand_total=grand_total,
             advance_required=advance_required,
             advance_paid=advance_paid,
-            wallet_applied=Decimal("0.00"),
+            wallet_applied=wallet_applied,
             balance_due=balance_due,
             pricing_snapshot=quote.pricing_snapshot,
-            cancellation_policy_snapshot={
-                "min_notice_hours": 2,
-                "allow_wallet_credit": True,
-            },
+            cancellation_policy_snapshot=policy.model_dump(mode="json"),
             notes=data.notes.strip() if data.notes else None,
             idempotency_key=data.idempotency_key,
             version=1,
@@ -463,6 +487,7 @@ class PublicBookingService:
             grand_total=a.grand_total or a.subtotal,
             advance_required=a.advance_required,
             advance_paid=a.advance_paid,
+            wallet_applied=a.wallet_applied or Decimal("0.00"),
             balance_due=a.balance_due,
             deposit_policy_note=deposit_policy_note,
             calendar_ics=ics_content,

@@ -28,6 +28,7 @@ import {
   Sparkles,
   Palette,
   Shield,
+  Wallet,
 } from "lucide-react";
 
 interface NavItem {
@@ -79,6 +80,12 @@ const NAV_ITEMS: NavItem[] = [
     href: "/payments",
     icon: CreditCard,
     permission: "payments.read",
+  },
+  {
+    name: "Wallets & Policies",
+    href: "/wallets",
+    icon: Wallet,
+    permission: "wallet.read",
   },
   {
     name: "Inventory",

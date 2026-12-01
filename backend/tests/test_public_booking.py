@@ -189,6 +189,9 @@ async def test_public_booking_zero_advance_confirmed(org_id, branch_id, service_
         m_bs,
         m_staff,
         m_rules,
+        # CancellationService.get_policy (org + branch settings)
+        m_rules,
+        m_rules,
         # Reloaded appointment
         m_app,
         # PaymentService.create_advance_payment_link
@@ -327,6 +330,9 @@ async def test_public_booking_advance_required_pending_payment(org_id, branch_id
         m_bs,
         m_staff,
         m_rules,
+        # CancellationService.get_policy (org + branch settings)
+        m_rules,
+        m_rules,
         # Reloaded appointment
         m_app,
         # PaymentService.create_advance_payment_link
@@ -387,6 +393,9 @@ async def test_public_booking_conflict_rejected_409(org_id, branch_id, service_i
         m_branch,
         m_bs,
         m_staff,
+        m_rules,
+        # CancellationService.get_policy (org + branch settings)
+        m_rules,
         m_rules,
     ]
 

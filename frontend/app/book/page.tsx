@@ -97,6 +97,9 @@ interface QuoteData {
   grand_total: string;
   advance_required: string;
   advance_paid: string;
+  wallet_available?: string;
+  wallet_applied?: string;
+  payable_now?: string;
   balance_due: string;
   applied_rules: AppliedRuleSummary[];
 }
@@ -180,6 +183,18 @@ export default function CustomerBookingPage() {
   // Dynamic Quote & Pricing Rules
   const [quote, setQuote] = useState<QuoteData | null>(null);
   const [isLoadingQuote, setIsLoadingQuote] = useState<boolean>(false);
+
+  // Step 17: Customer Wallet & Cancellation Policy Summary
+  const [walletEligibility, setWalletEligibility] = useState<{
+    customer_id?: string | null;
+    available_balance: string;
+    wallet_auto_apply: boolean;
+  } | null>(null);
+  const [useWalletCredit, setUseWalletCredit] = useState<boolean>(true);
+  const [cancellationPolicySummary, setCancellationPolicySummary] = useState<{
+    windows: { hours_before_min: number; outcome: string; credit_percent: number }[];
+    credit_validity_days: number;
+  } | null>(null);
 
   // Loading States
   const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(true);
@@ -368,18 +383,39 @@ export default function CustomerBookingPage() {
   };
 
   // --------------------------------------------------------------------------
-  // DYNAMIC PRICING QUOTE CALCULATION
+  // DYNAMIC PRICING QUOTE, WALLET & POLICY CALCULATION
   // --------------------------------------------------------------------------
   const fetchQuote = useCallback(async () => {
     if (!selectedBranchId || !selectedService || !selectedSlot) return;
 
     setIsLoadingQuote(true);
     try {
+      let resolvedCustomerId: string | undefined;
+      if (clientForm.phone.trim().length >= 7) {
+        const walRes = await fetch(
+          `${API_BASE_URL}/wallets/public/eligibility?branch_id=${selectedBranchId}&phone=${encodeURIComponent(
+            clientForm.phone.trim()
+          )}`
+        );
+        if (walRes.ok) {
+          const walData = await walRes.json();
+          setWalletEligibility(walData);
+          if (walData.customer_id) resolvedCustomerId = walData.customer_id;
+        }
+      }
+
+      const polRes = await fetch(`${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranchId}`);
+      if (polRes.ok) {
+        setCancellationPolicySummary(await polRes.json());
+      }
+
       const res = await fetch(`${API_BASE_URL}/pricing/quote`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           branch_id: selectedBranchId,
+          customer_id: resolvedCustomerId,
+          use_wallet: Boolean(resolvedCustomerId && useWalletCredit),
           services: [
             {
               service_id: selectedService.id,
@@ -398,7 +434,7 @@ export default function CustomerBookingPage() {
     } finally {
       setIsLoadingQuote(false);
     }
-  }, [selectedBranchId, selectedService, selectedSlot]);
+  }, [selectedBranchId, selectedService, selectedSlot, clientForm.phone, useWalletCredit]);
 
   useEffect(() => {
     if (currentStep === 4) {
@@ -442,6 +478,9 @@ export default function CustomerBookingPage() {
         allergies_sensitivities: clientForm.isSensitive ? clientForm.allergies.trim() || null : null,
         marketing_opt_in: clientForm.marketingConsent,
         whatsapp_opt_in: clientForm.whatsappConsent,
+        use_wallet: Boolean(
+          walletEligibility && parseFloat(walletEligibility.available_balance) > 0 && useWalletCredit
+        ),
       };
 
       const res = await fetch(`${API_BASE_URL}/public/bookings`, {
@@ -1246,11 +1285,28 @@ export default function CustomerBookingPage() {
                         </div>
                       )}
 
+                      {/* Customer Wallet Credit Toggle */}
+                      {walletEligibility && parseFloat(walletEligibility.available_balance) > 0 && (
+                        <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1">
+                          <label className="flex items-center justify-between cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
+                            <span className="flex items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={useWalletCredit}
+                                onChange={(e) => setUseWalletCredit(e.target.checked)}
+                              />
+                              Apply Wallet Credit (Available: ₹{walletEligibility.available_balance})
+                            </span>
+                            <span className="font-mono">-₹{quote?.wallet_applied || "0.00"}</span>
+                          </label>
+                        </div>
+                      )}
+
                       {/* Advance Deposit Required */}
                       {parseFloat(quote?.advance_required || "0") > 0 ? (
                         <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 font-semibold">
-                          <span>Advance Deposit Required:</span>
-                          <span>₹{quote?.advance_required}</span>
+                          <span>Advance Payable Now:</span>
+                          <span>₹{quote?.payable_now ?? quote?.advance_required}</span>
                         </div>
                       ) : null}
 
@@ -1267,10 +1323,26 @@ export default function CustomerBookingPage() {
                         <span className="font-mono">₹{quote?.grand_total || selectedService.base_price}</span>
                       </div>
 
+                      {cancellationPolicySummary && (
+                        <div className="p-2.5 rounded-lg bg-muted/50 border border-border/70 text-[11px] text-muted-foreground space-y-1">
+                          <strong className="text-foreground block">Salon Cancellation Policy:</strong>
+                          {cancellationPolicySummary.windows.map((w, i) => (
+                            <div key={i}>
+                              &bull; Cancel &ge; {w.hours_before_min}h before:{" "}
+                              {w.outcome === "forfeit"
+                                ? "Advance forfeited"
+                                : `${w.credit_percent}% ${
+                                    w.outcome === "refund_to_source" ? "refunded" : "credited to wallet"
+                                  }`}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       <p className="text-[11px] text-muted-foreground pt-1 leading-relaxed">
-                        {parseFloat(quote?.advance_required || "0") > 0
-                          ? `An advance deposit of ₹${quote?.advance_required} is required to secure your booking. The remaining ₹${quote?.balance_due} will be collected at the salon counter.`
-                          : "No advance payment required. Full payment is due at the salon counter after treatment."}
+                        {parseFloat(quote?.payable_now ?? quote?.advance_required ?? "0") > 0
+                          ? `An advance deposit of ₹${quote?.payable_now ?? quote?.advance_required} is required to secure your booking. The remaining ₹${quote?.balance_due} will be collected at the salon counter.`
+                          : "No online advance payment required now. Full balance (after any wallet credit) is settled at the salon."}
                       </p>
                     </>
                   )}

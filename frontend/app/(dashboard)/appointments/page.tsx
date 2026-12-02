@@ -136,7 +136,8 @@ interface BranchStaff {
 interface BranchCatalogService {
   id: string;
   service_id: string;
-  service: {
+  service_name?: string;
+  service?: {
     id: string;
     name: string;
     category_id?: string;
@@ -1830,7 +1831,7 @@ export default function AppointmentsPage() {
                 <option value="">Select Service...</option>
                 {catalogServices.map((cs) => (
                   <option key={cs.service_id} value={cs.service_id}>
-                    {cs.service.name} ({cs.duration_min}m - ₹{cs.base_price})
+                    {cs.service_name || cs.service?.name || "Service"} ({cs.duration_min}m - ₹{cs.base_price})
                   </option>
                 ))}
               </select>

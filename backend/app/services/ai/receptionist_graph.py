@@ -876,6 +876,24 @@ class ReceptionistService:
         await db.commit()
         await db.refresh(conv)
 
+        if escalated and isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_staff_escalation(
+                    db=db,
+                    organization_id=organization_id,
+                    branch_id=branch.id,
+                    conversation_id=conv.id,
+                    customer_phone=normalized_phone,
+                    reason=escalation_reason or "staff_escalation",
+                    summary=message_text[:250],
+                    dedupe_token=f"ai_esc:{conv.id}:{updated_state.get('turn_count', 0)}",
+                    provider=whatsapp_provider,
+                )
+            except Exception as exc:
+                logger.warning("Failed staff escalation notification dispatch: %s", exc)
+
         # 6. Optional WhatsApp Outbound Dispatch
         outbound_wa_id: Optional[str] = None
         if send_whatsapp_reply and reply_text and turn_status != "paused_human":

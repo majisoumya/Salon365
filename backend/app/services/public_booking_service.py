@@ -448,6 +448,15 @@ class PublicBookingService:
                 payment_url = payment.payment_url
             except Exception as pe:
                 logger.warning(f"Could not automatically generate advance link: {pe}")
+        elif initial_status == "confirmed" and isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_booking_confirmed(
+                    db=db, organization_id=organization_id, appointment_id=loaded_app.id
+                )
+            except Exception as ne:
+                logger.warning(f"Could not dispatch online booking confirmation: {ne}")
 
         return PublicBookingService._build_response(loaded_app, tz, payment_url=payment_url)
 

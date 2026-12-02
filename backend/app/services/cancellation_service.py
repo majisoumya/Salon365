@@ -536,6 +536,31 @@ class CancellationService:
         await db.commit()
         await db.refresh(record)
 
+        if isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                if not mark_no_show:
+                    summary = (
+                        f"Outcome: {final_outcome.replace('_', ' ')} "
+                        f"(Wallet credit: ₹{final_credited}, Refund: ₹{final_refunded}, Forfeit: ₹{eval_res.forfeited_amount})"
+                    )
+                    await NotificationService.on_booking_cancelled(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=appt.id,
+                        outcome_summary=summary,
+                    )
+                else:
+                    await NotificationService.cancel_appointment_reminders(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=appt.id,
+                        reason="Marked as no-show",
+                    )
+            except Exception:
+                pass
+
         return CancellationRecordResponse(
             id=record.id,
             organization_id=record.organization_id,

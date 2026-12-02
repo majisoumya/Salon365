@@ -567,9 +567,19 @@ class BookingService:
                 )
             raise AppException("BOOKING_FAILED", "Failed to book appointment.", details={"error": str(exc)})
 
-        return await BookingService.get_appointment(
+        detail = await BookingService.get_appointment(
             db=db, organization_id=organization_id, appointment_id=appointment.id
         )
+        if isinstance(db, AsyncSession) and detail.status == "confirmed":
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_booking_confirmed(
+                    db=db, organization_id=organization_id, appointment_id=detail.id
+                )
+            except Exception as exc:
+                logger.warning("Failed booking confirmation notification: %s", exc)
+        return detail
 
     @staticmethod
     async def reschedule_appointment(
@@ -667,9 +677,19 @@ class BookingService:
                 )
             raise AppException("RESCHEDULE_FAILED", "Failed to reschedule appointment.", details={"error": str(exc)})
 
-        return await BookingService.get_appointment(
+        detail = await BookingService.get_appointment(
             db=db, organization_id=organization_id, appointment_id=appointment.id
         )
+        if isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_booking_rescheduled(
+                    db=db, organization_id=organization_id, appointment_id=detail.id
+                )
+            except Exception as exc:
+                logger.warning("Failed reschedule notification: %s", exc)
+        return detail
 
     @staticmethod
     async def update_status(
@@ -758,9 +778,34 @@ class BookingService:
 
         await db.commit()
 
-        return await BookingService.get_appointment(
+        detail = await BookingService.get_appointment(
             db=db, organization_id=organization_id, appointment_id=appointment.id
         )
+        if isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                if new_status == "confirmed":
+                    await NotificationService.on_booking_confirmed(
+                        db=db, organization_id=organization_id, appointment_id=detail.id
+                    )
+                elif new_status == "cancelled":
+                    await NotificationService.on_booking_cancelled(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=detail.id,
+                        outcome_summary=data.reason or "Cancelled by salon staff",
+                    )
+                elif new_status in ("no_show", "completed"):
+                    await NotificationService.cancel_appointment_reminders(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=detail.id,
+                        reason=f"Appointment transitioned to {new_status}",
+                    )
+            except Exception as exc:
+                logger.warning("Failed status-transition notification: %s", exc)
+        return detail
 
     @staticmethod
     async def list_appointments(

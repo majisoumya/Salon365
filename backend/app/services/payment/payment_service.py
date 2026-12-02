@@ -328,6 +328,13 @@ class PaymentService:
 
         await db.commit()
         await db.refresh(payment)
+        if isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_payment_status_notice(db=db, payment=payment)
+            except Exception as ne:
+                logger.warning("Failed payment link notice: %s", ne)
         return payment
 
     @staticmethod
@@ -443,6 +450,13 @@ class PaymentService:
 
         await db.commit()
         await db.refresh(payment)
+        if isinstance(db, AsyncSession):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_payment_status_notice(db=db, payment=payment)
+            except Exception as ne:
+                logger.warning("Failed payment link notice: %s", ne)
         return payment
 
     @staticmethod
@@ -973,6 +987,25 @@ class PaymentService:
             )
             wh_event.processed_at = now_utc
             await db.commit()
+            if isinstance(db, AsyncSession):
+                try:
+                    from app.services.notifications.notification_service import NotificationService
+
+                    if outcome["status"] in ("processed", "processed_late_reconfirmed"):
+                        await NotificationService.on_payment_status_notice(db=db, payment=payment)
+                    elif outcome["status"] == "processed_late_exception_flagged":
+                        await NotificationService.on_staff_escalation(
+                            db=db,
+                            organization_id=payment.organization_id,
+                            branch_id=payment.branch_id,
+                            conversation_id=None,
+                            customer_phone=None,
+                            reason="late_payment_exception",
+                            summary=f"Late payment ₹{payment.amount} received on cancelled/expired appointment {payment.appointment_id}; manual refund/credit review needed.",
+                            dedupe_token=f"late_pay:{payment.id}",
+                        )
+                except Exception as ne:
+                    logger.warning("Failed webhook payment notification: %s", ne)
             return outcome
 
         if event_name in ("payment.failed", "payment_link.cancelled"):
@@ -1026,6 +1059,13 @@ class PaymentService:
             wh_event.status = "processed"
             wh_event.processed_at = now_utc
             await db.commit()
+            if isinstance(db, AsyncSession) and payment.status == "failed":
+                try:
+                    from app.services.notifications.notification_service import NotificationService
+
+                    await NotificationService.on_payment_status_notice(db=db, payment=payment)
+                except Exception as ne:
+                    logger.warning("Failed payment failure notification: %s", ne)
             return {"status": "processed_failure", "payment_id": str(payment.id)}
 
         if event_name == "payment_link.expired":
@@ -1183,6 +1223,13 @@ class PaymentService:
 
         await db.commit()
         await db.refresh(payment)
+        if isinstance(db, AsyncSession) and sync_outcome in ("processed", "processed_late_reconfirmed", "synced_failed"):
+            try:
+                from app.services.notifications.notification_service import NotificationService
+
+                await NotificationService.on_payment_status_notice(db=db, payment=payment)
+            except Exception as ne:
+                logger.warning("Failed gateway-poll payment notice: %s", ne)
         return {"payment": payment, "sync_status": sync_outcome}
 
     @staticmethod

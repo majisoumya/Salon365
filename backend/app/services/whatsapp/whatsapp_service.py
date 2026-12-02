@@ -482,6 +482,20 @@ class WhatsAppService:
                 target_msg.error_code = st.error_code
                 target_msg.error_message = st.error_message
             target_msg.updated_at = now_utc
+            if isinstance(db, AsyncSession) and st.wa_message_id:
+                try:
+                    from app.services.notifications.notification_service import NotificationService
+
+                    await NotificationService.sync_delivery_status(
+                        db=db,
+                        wa_message_id=st.wa_message_id,
+                        new_status=st.status,
+                        timestamp=st.timestamp,
+                        error_code=st.error_code,
+                        error_message=st.error_message,
+                    )
+                except Exception:
+                    pass
 
             await WhatsAppService._record_webhook_event(
                 db=db,

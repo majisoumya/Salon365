@@ -1,0 +1,1033 @@
+"""Notification, Reminder Scheduling, Consent, Retry & Escalation Service (Step 21)."""
+
+from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
+import logging
+from typing import Any, Dict, List, Optional
+import uuid
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import and_, desc, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.errors import AppException, NotFoundError
+from app.db.base import generate_uuid
+from app.models.appointment import Appointment, AppointmentService as DBAppointmentService
+from app.models.customer import Customer
+from app.models.notification import Notification
+from app.models.payment import Payment
+from app.models.tenancy import Branch
+from app.schemas.customer import normalize_phone_e164
+from app.schemas.notification import ProcessRemindersResponse
+from app.services.settings_service import SettingsService
+from app.services.whatsapp.provider import WhatsAppProvider, mask_phone_for_log
+from app.services.whatsapp.template_registry import validate_and_build_components
+from app.services.whatsapp.whatsapp_service import WhatsAppService
+
+logger = logging.getLogger(__name__)
+
+PERMANENT_WA_ERROR_CODES = {
+    "META_NOT_CONFIGURED",
+    "OUTSIDE_24H_WINDOW",
+    "UNKNOWN_TEMPLATE",
+    "MISSING_TEMPLATE_PARAMS",
+    "INVALID_INTERACTIVE",
+    "131026",  # Message undeliverable / invalid recipient
+    "131047",  # Outside 24h window
+    "132000",  # Template param count mismatch
+    "132001",  # Template does not exist / unapproved
+}
+
+WA_DELIVERY_RANK = {
+    "scheduled": 0,
+    "queued": 1,
+    "sent": 2,
+    "delivered": 3,
+    "read": 4,
+    "failed": 99,
+    "skipped": 99,
+    "cancelled": 99,
+}
+
+
+def _parse_hhmm(raw: Any, fallback: time) -> time:
+    try:
+        parts = str(raw).strip().split(":")
+        return time(hour=int(parts[0]), minute=int(parts[1]))
+    except Exception:
+        return fallback
+
+
+def _is_within_quiet_hours(now_local: datetime, quiet_start: time, quiet_end: time) -> bool:
+    t = now_local.time()
+    if quiet_start <= quiet_end:
+        return quiet_start <= t < quiet_end
+    # Wraps midnight (e.g., 21:00 -> 09:00)
+    return t >= quiet_start or t < quiet_end
+
+
+def _format_local_dt(dt_utc: datetime, tz_name: Optional[str]) -> str:
+    try:
+        tz = ZoneInfo(tz_name or "Asia/Kolkata")
+    except Exception:
+        tz = ZoneInfo("Asia/Kolkata")
+    return dt_utc.astimezone(tz).strftime("%d %b %Y, %I:%M %p")
+
+
+class NotificationService:
+    """
+    Centralizes booking confirmations, payment-status notices, timezone-aware reminders,
+    cancellation/rescheduling updates, staff escalation alerts, retries, and delivery sync.
+    """
+
+    @staticmethod
+    async def _get_or_create_notification(
+        db: AsyncSession,
+        *,
+        organization_id: uuid.UUID,
+        branch_id: Optional[uuid.UUID],
+        customer_id: Optional[uuid.UUID],
+        appointment_id: Optional[uuid.UUID] = None,
+        payment_id: Optional[uuid.UUID] = None,
+        conversation_id: Optional[uuid.UUID] = None,
+        recipient_phone: Optional[str],
+        channel: str = "whatsapp",
+        category: str = "transactional",
+        notification_type: str,
+        template_key: Optional[str],
+        template_vars: Optional[Dict[str, Any]],
+        body_preview: Optional[str],
+        dedupe_key: str,
+        scheduled_for: Optional[datetime] = None,
+        appointment_version: Optional[int] = None,
+        status: str = "scheduled",
+    ) -> tuple[Notification, bool]:
+        """Idempotently fetches or inserts a Notification by `(organization_id, dedupe_key)`."""
+        res = await db.execute(
+            select(Notification).where(
+                Notification.organization_id == organization_id,
+                Notification.dedupe_key == dedupe_key,
+            )
+        )
+        existing = res.scalar_one_or_none()
+        if existing:
+            return existing, False
+
+        now_utc = datetime.now(timezone.utc)
+        row = Notification(
+            id=generate_uuid(),
+            organization_id=organization_id,
+            branch_id=branch_id,
+            customer_id=customer_id,
+            appointment_id=appointment_id,
+            payment_id=payment_id,
+            conversation_id=conversation_id,
+            recipient_phone=recipient_phone,
+            channel=channel,
+            category=category,
+            notification_type=notification_type,
+            template_key=template_key,
+            template_vars=dict(template_vars or {}),
+            body_preview=body_preview,
+            dedupe_key=dedupe_key,
+            status=status,
+            retry_count=0,
+            max_retries=3,
+            scheduled_for=scheduled_for or now_utc,
+            appointment_version=appointment_version,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        db.add(row)
+        await db.flush()
+        return row, True
+
+    @staticmethod
+    async def _evaluate_consent_and_rules(
+        db: AsyncSession,
+        notif: Notification,
+        as_of: Optional[datetime] = None,
+    ) -> Optional[str]:
+        """
+        Validates customer opt-in/out preferences, quiet hours (for marketing), and
+        template registration before attempting provider dispatch. Returns skip reason or None.
+        """
+        now_utc = as_of or datetime.now(timezone.utc)
+        if not notif.recipient_phone:
+            return "MISSING_RECIPIENT_PHONE"
+
+        if notif.customer_id:
+            c_res = await db.execute(
+                select(Customer).where(
+                    Customer.id == notif.customer_id,
+                    Customer.organization_id == notif.organization_id,
+                )
+            )
+            cust = c_res.scalar_one_or_none()
+            if cust and cust.deleted_at is not None:
+                return "CUSTOMER_DELETED"
+            if cust and notif.category == "marketing":
+                if not cust.whatsapp_opt_in or not cust.marketing_opt_in:
+                    return "CUSTOMER_MARKETING_OPTED_OUT"
+            elif cust and notif.category == "transactional":
+                if not cust.whatsapp_opt_in:
+                    return "CUSTOMER_WHATSAPP_OPTED_OUT"
+
+        if notif.category == "marketing" and notif.branch_id:
+            settings = await SettingsService.get_effective_settings(
+                db=db, organization_id=notif.organization_id, branch_id=notif.branch_id
+            )
+            br_res = await db.execute(select(Branch).where(Branch.id == notif.branch_id))
+            branch = br_res.scalar_one_or_none()
+            tz = ZoneInfo((branch.timezone if branch else None) or "Asia/Kolkata")
+            q_start = _parse_hhmm(settings.get("notifications.quiet_hours_start"), time(21, 0))
+            q_end = _parse_hhmm(settings.get("notifications.quiet_hours_end"), time(9, 0))
+            if _is_within_quiet_hours(now_utc.astimezone(tz), q_start, q_end):
+                return "QUIET_HOURS_ACTIVE"
+
+        if notif.template_key:
+            validate_and_build_components(notif.template_key, notif.template_vars or {})
+
+        return None
+
+    @staticmethod
+    async def dispatch_notification(
+        db: AsyncSession,
+        notif: Notification,
+        provider: Optional[WhatsAppProvider] = None,
+        as_of: Optional[datetime] = None,
+    ) -> Notification:
+        """
+        Dispatches one Notification through WhatsAppService (or staff dashboard channel),
+        enforcing consent rules, approved templates, exponential retry backoff, and PII-safe logging.
+        """
+        now_utc = as_of or datetime.now(timezone.utc)
+
+        if notif.status in ("sent", "delivered", "read", "cancelled", "skipped"):
+            return notif
+
+        if notif.channel == "staff_dashboard":
+            notif.status = "sent"
+            notif.sent_at = now_utc
+            notif.updated_at = now_utc
+            await db.commit()
+            await db.refresh(notif)
+            return notif
+
+        if not notif.branch_id:
+            notif.status = "failed"
+            notif.error_code = "MISSING_BRANCH"
+            notif.skip_or_error_reason = "Branch context required for WhatsApp dispatch."
+            notif.failed_at = now_utc
+            await db.commit()
+            await db.refresh(notif)
+            return notif
+
+        # Consent, opt-out & template parameter check
+        try:
+            skip_reason = await NotificationService._evaluate_consent_and_rules(db, notif, as_of=now_utc)
+        except AppException as exc:
+            notif.status = "failed"
+            notif.error_code = exc.code
+            notif.skip_or_error_reason = exc.message
+            notif.failed_at = now_utc
+            notif.next_retry_at = None
+            notif.updated_at = now_utc
+            await db.commit()
+            await db.refresh(notif)
+            return notif
+
+        if skip_reason:
+            notif.status = "skipped"
+            notif.skip_or_error_reason = skip_reason
+            notif.next_retry_at = None
+            notif.updated_at = now_utc
+            logger.info(
+                "Skipped notification id=%s type=%s reason=%s",
+                notif.id,
+                notif.notification_type,
+                skip_reason,
+            )
+            await db.commit()
+            await db.refresh(notif)
+            return notif
+
+        attempt_idx = notif.retry_count
+        idem_key = f"notif:{notif.id}:try{attempt_idx}"
+
+        try:
+            wa_msg = await WhatsAppService.send_message(
+                db=db,
+                organization_id=notif.organization_id,
+                branch_id=notif.branch_id,
+                to_phone=notif.recipient_phone or "",
+                msg_type="template" if notif.template_key else "text",
+                body=notif.body_preview,
+                template_key=notif.template_key,
+                template_vars=notif.template_vars,
+                idempotency_key=idem_key,
+                provider=provider,
+                max_retries=0,  # Retry scheduling tracked persistently on Notification
+                retry_backoff_seconds=0.0,
+                as_of=now_utc,
+            )
+        except AppException as exc:
+            notif.status = "failed"
+            notif.error_code = exc.code
+            notif.skip_or_error_reason = exc.message
+            notif.failed_at = now_utc
+            notif.next_retry_at = None
+            notif.updated_at = now_utc
+            await db.commit()
+            await db.refresh(notif)
+            return notif
+
+        if wa_msg.status in ("sent", "delivered", "read"):
+            notif.status = wa_msg.status
+            notif.wa_message_id = wa_msg.wa_message_id
+            notif.sent_at = wa_msg.sent_at or now_utc
+            notif.error_code = None
+            notif.skip_or_error_reason = None
+            notif.next_retry_at = None
+            notif.updated_at = now_utc
+            logger.info(
+                "Dispatched notification id=%s type=%s recipient=%s wa_message_id=%s",
+                notif.id,
+                notif.notification_type,
+                mask_phone_for_log(notif.recipient_phone or ""),
+                notif.wa_message_id,
+            )
+        else:
+            err_code = wa_msg.error_code or "SEND_FAILED"
+            err_msg = wa_msg.error_message or "WhatsApp provider rejected delivery."
+            is_permanent = (err_code in PERMANENT_WA_ERROR_CODES) or (notif.retry_count >= notif.max_retries)
+            notif.error_code = err_code
+            notif.skip_or_error_reason = err_msg
+            notif.updated_at = now_utc
+
+            if is_permanent:
+                notif.status = "failed"
+                notif.failed_at = now_utc
+                notif.next_retry_at = None
+            else:
+                notif.retry_count += 1
+                backoff_minutes = 2 ** (notif.retry_count - 1)  # 1m, 2m, 4m
+                notif.status = "queued"
+                notif.next_retry_at = now_utc + timedelta(minutes=backoff_minutes)
+
+            logger.warning(
+                "Notification dispatch failed id=%s code=%s retry=%s/%s next_status=%s",
+                notif.id,
+                err_code,
+                notif.retry_count,
+                notif.max_retries,
+                notif.status,
+            )
+
+        await db.commit()
+        await db.refresh(notif)
+        return notif
+
+    @staticmethod
+    async def schedule_appointment_reminders(
+        db: AsyncSession,
+        appointment: Appointment,
+        customer_name: Optional[str] = None,
+        service_name: Optional[str] = None,
+        branch_name: Optional[str] = None,
+        branch_timezone: Optional[str] = None,
+        recipient_phone: Optional[str] = None,
+        as_of: Optional[datetime] = None,
+    ) -> List[Notification]:
+        """
+        Schedules timezone-aware WhatsApp reminders (default `[24, 2]` hours before start)
+        converted cleanly from branch local time to UTC, keyed by `(appt_id, version, offset)`.
+        """
+        now_utc = as_of or datetime.now(timezone.utc)
+        if appointment.status not in ("confirmed", "pending_payment"):
+            return []
+
+        br_tz = branch_timezone
+        b_name = branch_name
+        if not br_tz or not b_name:
+            br_res = await db.execute(select(Branch).where(Branch.id == appointment.branch_id))
+            br = br_res.scalar_one_or_none()
+            br_tz = (br.timezone if br else None) or "Asia/Kolkata"
+            b_name = (br.name if br else None) or "Salon Branch"
+
+        c_name = customer_name
+        phone = recipient_phone
+        if not c_name or not phone:
+            c_res = await db.execute(select(Customer).where(Customer.id == appointment.customer_id))
+            cust = c_res.scalar_one_or_none()
+            c_name = c_name or (cust.full_name if cust else "Valued Guest")
+            phone = phone or (cust.phone_e164 if cust else None)
+
+        s_name = service_name
+        if not s_name:
+            if appointment.services and getattr(appointment.services[0], "service", None):
+                s_name = appointment.services[0].service.name
+            else:
+                s_name = "Salon Service"
+
+        settings = await SettingsService.get_effective_settings(
+            db=db, organization_id=appointment.organization_id, branch_id=appointment.branch_id
+        )
+        offsets = settings.get("notifications.reminder_offsets_hours") or [24, 2]
+        if not isinstance(offsets, list):
+            offsets = [24, 2]
+
+        try:
+            tz = ZoneInfo(br_tz or "Asia/Kolkata")
+        except Exception:
+            tz = ZoneInfo("Asia/Kolkata")
+
+        local_start = appointment.start_at.astimezone(tz)
+        local_time_label = local_start.strftime("%d %b %Y, %I:%M %p")
+        appt_ver = appointment.version or 1
+
+        scheduled_rows: List[Notification] = []
+        for raw_offset in offsets:
+            try:
+                hours = int(raw_offset)
+            except (TypeError, ValueError):
+                continue
+            if hours <= 0:
+                continue
+
+            # Compute reminder wall-clock time in branch timezone before normalizing to UTC
+            scheduled_local = local_start - timedelta(hours=hours)
+            scheduled_utc = scheduled_local.astimezone(timezone.utc)
+            if scheduled_utc <= now_utc:
+                # Offset already passed (e.g. same-day booking skips 24h reminder)
+                continue
+
+            tpl_key = "appointment_reminder_24h" if hours >= 12 else "appointment_reminder_2h"
+            tpl_vars: Dict[str, Any] = {
+                "customer_name": c_name,
+                "service_name": s_name,
+                "appointment_time": local_time_label,
+            }
+            if tpl_key == "appointment_reminder_24h":
+                tpl_vars["branch_name"] = b_name
+
+            dedupe_key = f"reminder:{appointment.id}:v{appt_ver}:{hours}h"
+            notif, _ = await NotificationService._get_or_create_notification(
+                db=db,
+                organization_id=appointment.organization_id,
+                branch_id=appointment.branch_id,
+                customer_id=appointment.customer_id,
+                appointment_id=appointment.id,
+                recipient_phone=phone,
+                channel="whatsapp",
+                category="transactional",
+                notification_type=f"reminder_{hours}h",
+                template_key=tpl_key,
+                template_vars=tpl_vars,
+                body_preview=f"Reminder ({hours}h): {s_name} at {local_time_label}",
+                dedupe_key=dedupe_key,
+                scheduled_for=scheduled_utc,
+                appointment_version=appt_ver,
+                status="scheduled",
+            )
+            scheduled_rows.append(notif)
+
+        if scheduled_rows:
+            await db.commit()
+        return scheduled_rows
+
+    @staticmethod
+    async def cancel_appointment_reminders(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        reason: str = "Appointment changed or cancelled",
+        as_of: Optional[datetime] = None,
+    ) -> int:
+        """Cancels any pending/queued reminders for an appointment when rescheduled or cancelled."""
+        now_utc = as_of or datetime.now(timezone.utc)
+        res = await db.execute(
+            select(Notification).where(
+                Notification.organization_id == organization_id,
+                Notification.appointment_id == appointment_id,
+                Notification.notification_type.like("reminder_%"),
+                Notification.status.in_(("scheduled", "queued")),
+            )
+        )
+        rows = res.scalars().all()
+        count = 0
+        for r in rows:
+            r.status = "cancelled"
+            r.cancelled_at = now_utc
+            r.skip_or_error_reason = reason[:500]
+            r.next_retry_at = None
+            r.updated_at = now_utc
+            count += 1
+        if count:
+            await db.commit()
+        return count
+
+    @staticmethod
+    async def _load_appt_context(
+        db: AsyncSession, organization_id: uuid.UUID, appointment_id: uuid.UUID
+    ) -> Optional[Appointment]:
+        res = await db.execute(
+            select(Appointment)
+            .options(
+                selectinload(Appointment.customer),
+                selectinload(Appointment.branch),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+            )
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.organization_id == organization_id,
+            )
+        )
+        return res.scalar_one_or_none()
+
+    @staticmethod
+    async def on_booking_confirmed(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        provider: Optional[WhatsAppProvider] = None,
+        as_of: Optional[datetime] = None,
+    ) -> Optional[Notification]:
+        """
+        Dispatches booking confirmation template AND schedules timezone-aware reminders
+        ONLY when the appointment status is verified `confirmed`.
+        """
+        appt = await NotificationService._load_appt_context(db, organization_id, appointment_id)
+        if not appt or appt.status != "confirmed":
+            return None
+
+        settings = await SettingsService.get_effective_settings(
+            db=db, organization_id=organization_id, branch_id=appt.branch_id
+        )
+        if not settings.get("notifications.enable_booking_notifications", True):
+            return None
+
+        cust = appt.customer
+        br = appt.branch
+        c_name = cust.full_name if cust else "Valued Guest"
+        phone = cust.phone_e164 if cust else None
+        s_name = (
+            appt.services[0].service.name
+            if appt.services and appt.services[0].service
+            else "Salon Service"
+        )
+        b_name = br.name if br else "Salon Branch"
+        tz_name = br.timezone if br else "Asia/Kolkata"
+        local_time_label = _format_local_dt(appt.start_at, tz_name)
+
+        notif, _ = await NotificationService._get_or_create_notification(
+            db=db,
+            organization_id=organization_id,
+            branch_id=appt.branch_id,
+            customer_id=appt.customer_id,
+            appointment_id=appt.id,
+            recipient_phone=phone,
+            channel="whatsapp",
+            category="transactional",
+            notification_type="booking_confirmation",
+            template_key="booking_confirmation",
+            template_vars={
+                "customer_name": c_name,
+                "service_name": s_name,
+                "appointment_time": local_time_label,
+                "branch_name": b_name,
+            },
+            body_preview=f"Confirmed: {s_name} at {b_name} on {local_time_label}",
+            dedupe_key=f"booking_confirmation:{appt.id}:v{appt.version or 1}",
+            appointment_version=appt.version or 1,
+            status="scheduled",
+        )
+        sent_notif = await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
+
+        await NotificationService.schedule_appointment_reminders(
+            db=db,
+            appointment=appt,
+            customer_name=c_name,
+            service_name=s_name,
+            branch_name=b_name,
+            branch_timezone=tz_name,
+            recipient_phone=phone,
+            as_of=as_of,
+        )
+        return sent_notif
+
+    @staticmethod
+    async def on_booking_rescheduled(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        provider: Optional[WhatsAppProvider] = None,
+        as_of: Optional[datetime] = None,
+    ) -> Optional[Notification]:
+        """Cancels stale reminders, schedules updated reminders, and notifies customer."""
+        appt = await NotificationService._load_appt_context(db, organization_id, appointment_id)
+        if not appt or appt.status not in ("confirmed", "pending_payment"):
+            return None
+
+        await NotificationService.cancel_appointment_reminders(
+            db=db,
+            organization_id=organization_id,
+            appointment_id=appt.id,
+            reason=f"Rescheduled to appointment version v{appt.version}",
+            as_of=as_of,
+        )
+
+        cust = appt.customer
+        br = appt.branch
+        c_name = cust.full_name if cust else "Valued Guest"
+        phone = cust.phone_e164 if cust else None
+        s_name = (
+            appt.services[0].service.name
+            if appt.services and appt.services[0].service
+            else "Salon Service"
+        )
+        b_name = br.name if br else "Salon Branch"
+        tz_name = br.timezone if br else "Asia/Kolkata"
+        new_local_label = _format_local_dt(appt.start_at, tz_name)
+
+        notif, _ = await NotificationService._get_or_create_notification(
+            db=db,
+            organization_id=organization_id,
+            branch_id=appt.branch_id,
+            customer_id=appt.customer_id,
+            appointment_id=appt.id,
+            recipient_phone=phone,
+            channel="whatsapp",
+            category="transactional",
+            notification_type="booking_rescheduled",
+            template_key="booking_rescheduled",
+            template_vars={
+                "customer_name": c_name,
+                "service_name": s_name,
+                "new_appointment_time": new_local_label,
+                "branch_name": b_name,
+            },
+            body_preview=f"Rescheduled: {s_name} moved to {new_local_label} at {b_name}",
+            dedupe_key=f"booking_rescheduled:{appt.id}:v{appt.version or 1}",
+            appointment_version=appt.version or 1,
+            status="scheduled",
+        )
+        sent_notif = await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
+
+        await NotificationService.schedule_appointment_reminders(
+            db=db,
+            appointment=appt,
+            customer_name=c_name,
+            service_name=s_name,
+            branch_name=b_name,
+            branch_timezone=tz_name,
+            recipient_phone=phone,
+            as_of=as_of,
+        )
+        return sent_notif
+
+    @staticmethod
+    async def on_booking_cancelled(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        outcome_summary: str,
+        provider: Optional[WhatsAppProvider] = None,
+        as_of: Optional[datetime] = None,
+    ) -> Optional[Notification]:
+        """Cancels pending reminders and sends verified cancellation outcome template notice."""
+        await NotificationService.cancel_appointment_reminders(
+            db=db,
+            organization_id=organization_id,
+            appointment_id=appointment_id,
+            reason="Appointment cancelled",
+            as_of=as_of,
+        )
+        appt = await NotificationService._load_appt_context(db, organization_id, appointment_id)
+        if not appt:
+            return None
+
+        cust = appt.customer
+        br = appt.branch
+        c_name = cust.full_name if cust else "Valued Guest"
+        phone = cust.phone_e164 if cust else None
+        local_label = _format_local_dt(appt.start_at, br.timezone if br else "Asia/Kolkata")
+
+        notif, _ = await NotificationService._get_or_create_notification(
+            db=db,
+            organization_id=organization_id,
+            branch_id=appt.branch_id,
+            customer_id=appt.customer_id,
+            appointment_id=appt.id,
+            recipient_phone=phone,
+            channel="whatsapp",
+            category="transactional",
+            notification_type="booking_cancelled",
+            template_key="booking_cancelled",
+            template_vars={
+                "customer_name": c_name,
+                "appointment_time": local_label,
+                "outcome_summary": outcome_summary[:250],
+            },
+            body_preview=f"Cancelled ({local_label}): {outcome_summary[:180]}",
+            dedupe_key=f"booking_cancelled:{appt.id}:v{appt.version or 1}",
+            appointment_version=appt.version or 1,
+            status="scheduled",
+        )
+        return await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
+
+    @staticmethod
+    async def on_payment_status_notice(
+        db: AsyncSession,
+        payment: Payment,
+        provider: Optional[WhatsAppProvider] = None,
+        as_of: Optional[datetime] = None,
+    ) -> Optional[Notification]:
+        """
+        Emits payment-related customer notices strictly based on verified backend Payment.status:
+        - `'pending'` with `payment_url` -> `payment_link` template
+        - `'paid'` -> `payment_verified` template (+ confirms booking & schedules reminders)
+        - `'failed'` -> `payment_failed` template
+        Never sends payment confirmation on created/unverified/mismatched status.
+        """
+        if not payment.appointment_id:
+            return None
+
+        appt = await NotificationService._load_appt_context(db, payment.organization_id, payment.appointment_id)
+        if not appt:
+            return None
+
+        cust = appt.customer
+        br = appt.branch
+        c_name = cust.full_name if cust else "Valued Guest"
+        phone = cust.phone_e164 if cust else None
+        s_name = (
+            appt.services[0].service.name
+            if appt.services and appt.services[0].service
+            else "Salon Service"
+        )
+        local_label = _format_local_dt(appt.start_at, br.timezone if br else "Asia/Kolkata")
+
+        if payment.status == "pending" and payment.payment_url:
+            notif, _ = await NotificationService._get_or_create_notification(
+                db=db,
+                organization_id=payment.organization_id,
+                branch_id=payment.branch_id,
+                customer_id=appt.customer_id,
+                appointment_id=appt.id,
+                payment_id=payment.id,
+                recipient_phone=phone,
+                channel="whatsapp",
+                category="transactional",
+                notification_type="payment_link",
+                template_key="payment_link",
+                template_vars={
+                    "customer_name": c_name,
+                    "amount": f"₹{payment.amount}",
+                    "payment_url": payment.payment_url,
+                },
+                body_preview=f"Advance link ₹{payment.amount}: {payment.payment_url}",
+                dedupe_key=f"payment_link:{payment.id}",
+                status="scheduled",
+            )
+            return await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
+
+        if payment.status == "paid":
+            notif, _ = await NotificationService._get_or_create_notification(
+                db=db,
+                organization_id=payment.organization_id,
+                branch_id=payment.branch_id,
+                customer_id=appt.customer_id,
+                appointment_id=appt.id,
+                payment_id=payment.id,
+                recipient_phone=phone,
+                channel="whatsapp",
+                category="transactional",
+                notification_type="payment_verified",
+                template_key="payment_verified",
+                template_vars={
+                    "customer_name": c_name,
+                    "amount": f"₹{payment.amount}",
+                    "service_name": s_name,
+                    "appointment_time": local_label,
+                },
+                body_preview=f"Verified advance payment of ₹{payment.amount} for {s_name} ({local_label}).",
+                dedupe_key=f"payment_verified:{payment.id}",
+                status="scheduled",
+            )
+            sent_pay = await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
+            if appt.status == "confirmed":
+                await NotificationService.on_booking_confirmed(
+                    db=db,
+                    organization_id=payment.organization_id,
+                    appointment_id=appt.id,
+                    provider=provider,
+                    as_of=as_of,
+                )
+            return sent_pay
+
+        if payment.status == "failed":
+            notif, _ = await NotificationService._get_or_create_notification(
+                db=db,
+                organization_id=payment.organization_id,
+                branch_id=payment.branch_id,
+                customer_id=appt.customer_id,
+                appointment_id=appt.id,
+                payment_id=payment.id,
+                recipient_phone=phone,
+                channel="whatsapp",
+                category="transactional",
+                notification_type="payment_failed",
+                template_key="payment_failed",
+                template_vars={
+                    "customer_name": c_name,
+                    "service_name": s_name,
+                    "failure_note": (payment.failure_reason or "Payment was not completed by gateway")[:180],
+                },
+                body_preview=f"Payment failed for {s_name}: {payment.failure_reason or 'Retry required'}",
+                dedupe_key=f"payment_failed:{payment.id}",
+                status="scheduled",
+            )
+            return await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
+
+        return None
+
+    @staticmethod
+    async def on_staff_escalation(
+        db: AsyncSession,
+        *,
+        organization_id: uuid.UUID,
+        branch_id: uuid.UUID,
+        conversation_id: Optional[uuid.UUID],
+        customer_phone: Optional[str],
+        reason: str,
+        summary: str,
+        dedupe_token: Optional[str] = None,
+        provider: Optional[WhatsAppProvider] = None,
+        as_of: Optional[datetime] = None,
+    ) -> List[Notification]:
+        """
+        Records a staff dashboard escalation alert AND dispatches approved WhatsApp template
+        notifications (`staff_escalation_alert`) to configured staff escalation phone numbers.
+        """
+        now_utc = as_of or datetime.now(timezone.utc)
+        token = dedupe_token or f"{conversation_id or generate_uuid()}:{int(now_utc.timestamp() // 60)}"
+
+        br_res = await db.execute(select(Branch).where(Branch.id == branch_id))
+        branch = br_res.scalar_one_or_none()
+        b_name = branch.name if branch else "Salon Branch"
+
+        masked_cust = mask_phone_for_log(customer_phone or "unknown")
+        created_or_sent: List[Notification] = []
+
+        # 1. Always log approved staff-dashboard escalation notification
+        dash_notif, _ = await NotificationService._get_or_create_notification(
+            db=db,
+            organization_id=organization_id,
+            branch_id=branch_id,
+            customer_id=None,
+            conversation_id=conversation_id,
+            recipient_phone=customer_phone,
+            channel="staff_dashboard",
+            category="escalation",
+            notification_type="staff_escalation",
+            template_key=None,
+            template_vars={"reason": reason, "summary": summary[:300]},
+            body_preview=f"Escalation [{reason}] at {b_name} ({masked_cust}): {summary[:200]}",
+            dedupe_key=f"esc_dash:{token}",
+            scheduled_for=now_utc,
+            status="scheduled",
+        )
+        await NotificationService.dispatch_notification(db, dash_notif, as_of=now_utc)
+        created_or_sent.append(dash_notif)
+
+        # 2. Dispatch WhatsApp alert to configured staff escalation phones (outside-24h template)
+        settings = await SettingsService.get_effective_settings(
+            db=db, organization_id=organization_id, branch_id=branch_id
+        )
+        raw_phones = settings.get("notifications.staff_escalation_phones") or []
+        if isinstance(raw_phones, str):
+            raw_phones = [p.strip() for p in raw_phones.split(",") if p.strip()]
+
+        for idx, raw_p in enumerate(raw_phones[:5]):
+            try:
+                staff_e164 = normalize_phone_e164(str(raw_p))
+            except Exception:
+                continue
+
+            wa_notif, _ = await NotificationService._get_or_create_notification(
+                db=db,
+                organization_id=organization_id,
+                branch_id=branch_id,
+                customer_id=None,
+                conversation_id=conversation_id,
+                recipient_phone=staff_e164,
+                channel="whatsapp",
+                category="escalation",
+                notification_type="staff_escalation",
+                template_key="staff_escalation_alert",
+                template_vars={
+                    "branch_name": b_name,
+                    "customer_phone": masked_cust,
+                    "reason": reason[:60],
+                    "summary": summary[:200],
+                },
+                body_preview=f"Staff Alert ({b_name}): {reason} - {summary[:150]}",
+                dedupe_key=f"esc_wa:{token}:{idx}:{staff_e164}",
+                scheduled_for=now_utc,
+                status="scheduled",
+            )
+            await NotificationService.dispatch_notification(db, wa_notif, provider=provider, as_of=now_utc)
+            created_or_sent.append(wa_notif)
+
+        return created_or_sent
+
+    @staticmethod
+    async def process_due_reminders(
+        db: AsyncSession,
+        organization_id: Optional[uuid.UUID] = None,
+        as_of: Optional[datetime] = None,
+        provider: Optional[WhatsAppProvider] = None,
+        limit: int = 50,
+    ) -> ProcessRemindersResponse:
+        """
+        Idempotent reminder & retry processor:
+        - Processes due `scheduled` notifications (`scheduled_for <= as_of`)
+        - Processes due transient retries (`status == 'queued' and next_retry_at <= as_of`)
+        - Automatically cancels stale reminders if appointment was cancelled or version changed.
+        """
+        now_utc = as_of or datetime.now(timezone.utc)
+        stmt = select(Notification).where(
+            or_(
+                and_(Notification.status == "scheduled", Notification.scheduled_for <= now_utc),
+                and_(
+                    Notification.status == "queued",
+                    Notification.next_retry_at.is_not(None),
+                    Notification.next_retry_at <= now_utc,
+                    Notification.retry_count <= Notification.max_retries,
+                ),
+            )
+        )
+        if organization_id:
+            stmt = stmt.where(Notification.organization_id == organization_id)
+
+        stmt = stmt.order_by(Notification.scheduled_for.asc()).limit(limit)
+        res = await db.execute(stmt)
+        due_rows = res.scalars().all()
+
+        stats = ProcessRemindersResponse(checked=len(due_rows))
+        for notif in due_rows:
+            # Verify linked appointment is still active and matches version for reminders
+            if notif.appointment_id and notif.notification_type.startswith("reminder_"):
+                appt_res = await db.execute(
+                    select(Appointment).where(Appointment.id == notif.appointment_id)
+                )
+                appt = appt_res.scalar_one_or_none()
+                if not appt or appt.status not in ("confirmed", "pending_payment"):
+                    notif.status = "cancelled"
+                    notif.cancelled_at = now_utc
+                    notif.skip_or_error_reason = (
+                        f"Appointment status is '{appt.status if appt else 'missing'}'; reminder cancelled."
+                    )
+                    notif.updated_at = now_utc
+                    await db.commit()
+                    stats.cancelled_stale += 1
+                    stats.details.append({"id": str(notif.id), "action": "cancelled_stale"})
+                    continue
+                if notif.appointment_version and appt.version != notif.appointment_version:
+                    notif.status = "cancelled"
+                    notif.cancelled_at = now_utc
+                    notif.skip_or_error_reason = "Stale appointment version reminder cancelled."
+                    notif.updated_at = now_utc
+                    await db.commit()
+                    stats.cancelled_stale += 1
+                    stats.details.append({"id": str(notif.id), "action": "cancelled_stale_version"})
+                    continue
+
+            updated = await NotificationService.dispatch_notification(
+                db=db, notif=notif, provider=provider, as_of=now_utc
+            )
+            if updated.status in ("sent", "delivered", "read"):
+                stats.sent += 1
+            elif updated.status == "queued":
+                stats.retried_later += 1
+            elif updated.status == "skipped":
+                stats.skipped += 1
+            elif updated.status == "failed":
+                stats.failed += 1
+            stats.details.append(
+                {
+                    "id": str(updated.id),
+                    "type": updated.notification_type,
+                    "status": updated.status,
+                    "error_code": updated.error_code,
+                }
+            )
+
+        return stats
+
+    @staticmethod
+    async def sync_delivery_status(
+        db: AsyncSession,
+        wa_message_id: str,
+        new_status: str,
+        timestamp: datetime,
+        error_code: Optional[str] = None,
+        error_message: Optional[str] = None,
+    ) -> Optional[Notification]:
+        """Synchronizes WhatsApp delivery/read/failed webhook callbacks onto Notification rows."""
+        res = await db.execute(
+            select(Notification).where(Notification.wa_message_id == wa_message_id)
+        )
+        notif = res.scalar_one_or_none()
+        if not notif:
+            return None
+
+        curr_rank = WA_DELIVERY_RANK.get(notif.status, 0)
+        next_rank = WA_DELIVERY_RANK.get(new_status, 0)
+        if next_rank < curr_rank or (notif.status == "read" and new_status in ("sent", "delivered")):
+            return notif
+
+        notif.status = new_status
+        if new_status == "sent" and not notif.sent_at:
+            notif.sent_at = timestamp
+        elif new_status == "delivered":
+            notif.delivered_at = timestamp
+        elif new_status == "read":
+            if not notif.delivered_at:
+                notif.delivered_at = timestamp
+            notif.read_at = timestamp
+        elif new_status == "failed":
+            notif.failed_at = timestamp
+            notif.error_code = error_code
+            notif.skip_or_error_reason = error_message
+        notif.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+        return notif
+
+    @staticmethod
+    async def list_notifications(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        branch_id: Optional[uuid.UUID] = None,
+        appointment_id: Optional[uuid.UUID] = None,
+        status_filter: Optional[str] = None,
+        notification_type: Optional[str] = None,
+        channel: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Notification]:
+        stmt = select(Notification).where(Notification.organization_id == organization_id)
+        if branch_id:
+            stmt = stmt.where(Notification.branch_id == branch_id)
+        if appointment_id:
+            stmt = stmt.where(Notification.appointment_id == appointment_id)
+        if status_filter:
+            stmt = stmt.where(Notification.status == status_filter)
+        if notification_type:
+            stmt = stmt.where(Notification.notification_type == notification_type)
+        if channel:
+            stmt = stmt.where(Notification.channel == channel)
+        stmt = stmt.order_by(desc(Notification.scheduled_for), desc(Notification.created_at)).limit(limit)
+        res = await db.execute(stmt)
+        return list(res.scalars().all())

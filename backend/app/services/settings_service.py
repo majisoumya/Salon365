@@ -22,6 +22,10 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
     "cancellation.refund_window_hours": 4,
     "cancellation.fee_percent": 0,
     "notifications.reminder_offsets_hours": [24, 2],
+    "notifications.enable_booking_notifications": True,
+    "notifications.staff_escalation_phones": [],
+    "notifications.quiet_hours_start": "21:00",
+    "notifications.quiet_hours_end": "09:00",
     "whatsapp.business_hours_message": "Hello! We are currently closed. Our team will get back to you during business hours.",
 }
 

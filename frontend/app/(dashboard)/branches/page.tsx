@@ -18,6 +18,9 @@ import {
   Phone,
   Globe,
   RotateCcw,
+  MessageSquare,
+  Send,
+  ShieldCheck,
 } from "lucide-react";
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -98,6 +101,36 @@ export default function BranchesPage() {
   const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Step 18: WhatsApp Integration & Sandbox Diagnostics State
+  const [waStatus, setWaStatus] = useState<{
+    provider: string;
+    sandbox_mode: boolean;
+    api_version: string;
+    credentials_configured: boolean;
+    app_secret_configured: boolean;
+    verify_token_configured: boolean;
+    phone_number_id_configured: boolean;
+    webhook_url_path: string;
+    branches_configured_count: number;
+    total_conversations: number;
+    total_messages: number;
+    templates_registered_count: number;
+    setup_notes: string[];
+  } | null>(null);
+  const [waConversations, setWaConversations] = useState<
+    {
+      id: string;
+      wa_phone: string;
+      customer_name?: string | null;
+      kind: string;
+      is_within_24h_window: boolean;
+      last_message_preview?: string | null;
+      unread_count: number;
+    }[]
+  >([]);
+  const [waTestPhone, setWaTestPhone] = useState("+919876543210");
+  const [waTestBody, setWaTestBody] = useState("Hi, I would like to check haircut slots tomorrow.");
+
   // Sync state when selected branch changes
   useEffect(() => {
     if (selectedBranch) {
@@ -149,6 +182,24 @@ export default function BranchesPage() {
             if (pol && Array.isArray(pol.windows)) {
               setCancellationPolicy(pol);
             }
+          })
+          .catch(() => {});
+
+        fetch(`${API_BASE_URL}/whatsapp/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((st) => {
+            if (st) setWaStatus(st);
+          })
+          .catch(() => {});
+
+        fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/conversations?limit=10`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+          .then((res) => (res.ok ? res.json() : []))
+          .then((convs) => {
+            if (Array.isArray(convs)) setWaConversations(convs);
           })
           .catch(() => {});
       }
@@ -319,6 +370,92 @@ export default function BranchesPage() {
         type: "success",
         text: "Cancellation windows, carry-forward credit validity, and wallet rules saved!",
       });
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSimulateWhatsAppInbound = async () => {
+    if (!selectedBranch || !token) return;
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/whatsapp/sandbox/simulate-webhook`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          branch_id: selectedBranch.id,
+          from_phone: waTestPhone,
+          msg_type: "text",
+          body: waTestBody,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message || err?.detail || "Failed to simulate inbound webhook.");
+      }
+      const data = await res.json();
+      setStatusMessage({
+        type: "success",
+        text: `Sandbox webhook processed: ${data.messages_processed} inbound, ${data.duplicates_ignored} duplicate(s), ${data.opt_outs_processed} opt-out(s).`,
+      });
+      const [stRes, convRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/whatsapp/status`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/conversations?limit=10`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+      if (stRes.ok) setWaStatus(await stRes.json());
+      if (convRes.ok) setWaConversations(await convRes.json());
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSendWhatsAppTestTemplate = async () => {
+    if (!selectedBranch || !token) return;
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/whatsapp/send`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          branch_id: selectedBranch.id,
+          to_phone: waTestPhone,
+          msg_type: "template",
+          template_key: "booking_confirmation",
+          template_vars: {
+            customer_name: "Sandbox Client",
+            service_name: "Signature Haircut",
+            appointment_time: "Tomorrow 11:00 AM",
+            branch_name: selectedBranch.name,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message || err?.detail || "Failed to dispatch WhatsApp template.");
+      }
+      const msg = await res.json();
+      setStatusMessage({
+        type: "success",
+        text: `Outbound template status: ${msg.status} (${msg.wa_message_id || msg.id}).`,
+      });
+      const stRes = await fetch(`${API_BASE_URL}/whatsapp/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (stRes.ok) setWaStatus(await stRes.json());
     } catch (err: any) {
       setStatusMessage({ type: "error", text: err.message });
     } finally {
@@ -1053,6 +1190,151 @@ export default function BranchesPage() {
                   <Save className="w-3.5 h-3.5" />
                   <span>Save Cancellation & Wallet Policy</span>
                 </button>
+              </div>
+
+              {/* Step 18: WhatsApp Cloud API Boundary & Sandbox Diagnostics */}
+              <div className="pt-6 mt-6 border-t border-border space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-foreground flex items-center gap-1.5">
+                      <MessageSquare className="w-4 h-4 text-emerald-600" />
+                      WhatsApp Business Provider & Webhook Diagnostics
+                    </h4>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Meta Cloud API webhook verification, 24-hour session window, retry boundary, and sandbox simulation.
+                    </p>
+                  </div>
+                  {waStatus && (
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                        waStatus.sandbox_mode
+                          ? "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-800"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                      }`}
+                    >
+                      {waStatus.sandbox_mode ? "Sandbox Mode (FakeWhatsApp)" : `Live Meta Cloud (${waStatus.api_version})`}
+                    </span>
+                  )}
+                </div>
+
+                {waStatus && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                      <div className="p-2.5 rounded-xl bg-muted/40 border border-border">
+                        <span className="text-[10px] text-muted-foreground block">Webhook Endpoint</span>
+                        <span className="font-mono font-semibold text-foreground">{waStatus.webhook_url_path}</span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-muted/40 border border-border">
+                        <span className="text-[10px] text-muted-foreground block">Registered Templates</span>
+                        <span className="font-bold text-foreground">{waStatus.templates_registered_count}</span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-muted/40 border border-border">
+                        <span className="text-[10px] text-muted-foreground block">Conversations</span>
+                        <span className="font-bold text-foreground">{waStatus.total_conversations}</span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-muted/40 border border-border">
+                        <span className="text-[10px] text-muted-foreground block">Tracked Messages</span>
+                        <span className="font-bold text-foreground">{waStatus.total_messages}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card">
+                        <ShieldCheck className={`w-3.5 h-3.5 ${waStatus.verify_token_configured ? "text-emerald-600" : "text-amber-500"}`} />
+                        Verify Token: {waStatus.verify_token_configured ? "Configured" : "Missing"}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card">
+                        <ShieldCheck className={`w-3.5 h-3.5 ${waStatus.app_secret_configured ? "text-emerald-600" : "text-amber-500"}`} />
+                        App Secret HMAC: {waStatus.app_secret_configured ? "Configured" : "Sandbox Fallback"}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-card">
+                        <ShieldCheck className={`w-3.5 h-3.5 ${waStatus.credentials_configured ? "text-emerald-600" : "text-amber-500"}`} />
+                        Cloud Access Token: {waStatus.credentials_configured ? "Configured" : "Pending Meta Approval"}
+                      </span>
+                    </div>
+
+                    {waStatus.setup_notes.length > 0 && (
+                      <div className="p-3 rounded-xl bg-muted/30 border border-border text-[11px] text-muted-foreground space-y-1">
+                        {waStatus.setup_notes.map((note, idx) => (
+                          <div key={idx}>&bull; {note}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {waStatus.sandbox_mode && (
+                      <div className="p-3.5 rounded-xl border border-border bg-muted/20 space-y-3 text-xs">
+                        <p className="font-semibold text-foreground">Sandbox Webhook & Outbound Tester</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="text-[11px] text-muted-foreground block mb-1">Test Phone (E.164)</label>
+                            <input
+                              type="text"
+                              value={waTestPhone}
+                              onChange={(e) => setWaTestPhone(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-border bg-background"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-muted-foreground block mb-1">Inbound Message Text</label>
+                            <input
+                              type="text"
+                              value={waTestBody}
+                              onChange={(e) => setWaTestBody(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-border bg-background"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={handleSimulateWhatsAppInbound}
+                            disabled={isSubmitting}
+                            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>Simulate Signed Inbound Webhook</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSendWhatsAppTestTemplate}
+                            disabled={isSubmitting}
+                            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-border bg-card hover:bg-muted flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>Send Test Booking Template</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {waConversations.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-semibold text-foreground">Recent Branch Threads (24h Window Status)</p>
+                        <div className="divide-y divide-border border border-border rounded-xl overflow-hidden text-xs">
+                          {waConversations.map((c) => (
+                            <div key={c.id} className="p-2.5 flex items-center justify-between gap-2 bg-card">
+                              <div className="min-w-0">
+                                <p className="font-semibold text-foreground truncate">
+                                  {c.customer_name || c.wa_phone} ({c.kind})
+                                </p>
+                                <p className="text-[11px] text-muted-foreground truncate">{c.last_message_preview || "No preview"}</p>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                                  c.is_within_24h_window
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : "bg-zinc-100 text-zinc-600 border border-zinc-200"
+                                }`}
+                              >
+                                {c.is_within_24h_window ? "24h Window Open" : "Templates Only"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -18,6 +18,7 @@ from app.models.payment import (
     WebhookEvent,
 )
 from app.models.wallet import CancellationRecord, Wallet, WalletTransaction
+from app.models.whatsapp import WhatsAppConversation, WhatsAppMessage
 
 __all__ = [
     "Base",
@@ -57,4 +58,6 @@ __all__ = [
     "Wallet",
     "WalletTransaction",
     "CancellationRecord",
+    "WhatsAppConversation",
+    "WhatsAppMessage",
 ]

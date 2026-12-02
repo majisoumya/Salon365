@@ -1004,6 +1004,30 @@ class NotificationService:
             notif.skip_or_error_reason = error_message
         notif.updated_at = datetime.now(timezone.utc)
         await db.flush()
+
+        if isinstance(db, AsyncSession) and new_status in ("delivered", "read", "failed"):
+            try:
+                from app.models.marketing import CampaignRecipient
+
+                rec = (
+                    await db.execute(
+                        select(CampaignRecipient).where(CampaignRecipient.notification_id == notif.id)
+                    )
+                ).scalar_one_or_none()
+                if rec:
+                    rec.status = new_status
+                    if new_status == "delivered" and not rec.delivered_at:
+                        rec.delivered_at = timestamp
+                    elif new_status == "read":
+                        if not rec.delivered_at:
+                            rec.delivered_at = timestamp
+                        rec.read_at = timestamp
+                    elif new_status == "failed":
+                        rec.skip_reason = error_code or "SEND_FAILED"
+                    rec.updated_at = datetime.now(timezone.utc)
+                    await db.flush()
+            except Exception:
+                pass
         return notif
 
     @staticmethod

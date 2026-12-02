@@ -291,6 +291,63 @@ class PricingService:
                 )
                 has_applied_surge = True
 
+        # 6b. Evaluate Approved Promotional Offer Rules (validated promo codes & caps)
+        promo_rules = [r for r in active_rules if r.rule_type == "promotional"]
+        has_applied_promo = False
+        supplied_promo = (request.promo_code or "").strip().upper()
+
+        for rule in promo_rules:
+            if has_applied_promo and not rule.stackable:
+                continue
+            cond = rule.conditions or {}
+            rule_code = str(cond.get("promo_code") or "").strip().upper()
+            if rule_code:
+                if not supplied_promo or supplied_promo != rule_code:
+                    continue
+            elif not supplied_promo:
+                # Non-coded promotional rules require matching service/date criteria below
+                pass
+
+            if cond.get("service_ids"):
+                allowed_sids = {str(x) for x in cond["service_ids"]}
+                if not any(sid in allowed_sids for sid in service_ids_in_quote):
+                    continue
+            if cond.get("min_subtotal"):
+                if subtotal < Decimal(str(cond["min_subtotal"])):
+                    continue
+
+            rule_discount = Decimal("0.00")
+            if rule.adjustment_type == "percent":
+                rule_discount = (subtotal * rule.adjustment_value) / Decimal("100.00")
+            elif rule.adjustment_type == "fixed":
+                rule_discount = min(rule.adjustment_value, subtotal)
+
+            if rule.max_adjustment is not None and rule_discount > rule.max_adjustment:
+                rule_discount = rule.max_adjustment
+
+            rule_discount = round_curr(min(rule_discount, max(Decimal("0.00"), subtotal - discount_total)))
+            if rule_discount > Decimal("0.00"):
+                discount_total += rule_discount
+                applied_rules.append(
+                    AppliedRuleSummary(
+                        rule_id=rule.id,
+                        rule_name=rule.name,
+                        rule_type=rule.rule_type,
+                        adjustment_type=rule.adjustment_type,
+                        adjustment_value=rule.adjustment_value,
+                        calculated_amount=rule_discount,
+                        description=rule.description or f"Promo offer: {rule.name}",
+                    )
+                )
+                has_applied_promo = True
+
+        if supplied_promo and not has_applied_promo:
+            raise AppException(
+                "INVALID_PROMO_CODE",
+                f"Promotional code '{supplied_promo}' is invalid, expired, or ineligible for these services.",
+                status_code=400,
+            )
+
         # 7. Final Calculations
         subtotal = round_curr(subtotal)
         discount_total = round_curr(min(discount_total, subtotal))

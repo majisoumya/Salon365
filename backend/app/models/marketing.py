@@ -129,21 +129,49 @@ class Campaign(Base, TimestampMixin):
         nullable=True,
     )
     name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     campaign_type: Mapped[str] = mapped_column(String(50), default="festive_offer", nullable=False)
     template_key: Mapped[str] = mapped_column(String(120), default="festive_offer", nullable=False)
     template_vars: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    pricing_rule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("pricing_rules.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    offer_details: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     schedule_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
     status: Mapped[str] = mapped_column(
-        String(30), default="scheduled", nullable=False
-    )  # draft | scheduled | running | paused | completed | cancelled
+        String(30), default="draft", nullable=False
+    )  # draft | pending_approval | scheduled | running | paused | completed | cancelled
+    approval_status: Mapped[str] = mapped_column(
+        String(30), default="pending_approval", nullable=False
+    )  # pending_approval | approved | rejected
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    approval_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     stats: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled')",
+            "status IN ('draft', 'pending_approval', 'scheduled', 'running', 'paused', 'completed', 'cancelled')",
             name="chk_campaign_status",
+        ),
+        CheckConstraint(
+            "approval_status IN ('pending_approval', 'approved', 'rejected')",
+            name="chk_campaign_approval_status",
         ),
         Index("idx_campaigns_org_status_sched", "organization_id", "status", "schedule_at"),
     )
@@ -184,10 +212,17 @@ class CampaignRecipient(Base, TimestampMixin):
         ForeignKey("notifications.id", ondelete="SET NULL"),
         nullable=True,
     )
+    booked_appointment_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("appointments.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     status: Mapped[str] = mapped_column(
         String(30), default="queued", nullable=False
     )  # queued | sent | delivered | read | failed | skipped_opt_out | skipped_freq_cap
     skip_reason: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("campaign_id", "customer_id", name="uq_campaign_recipient"),

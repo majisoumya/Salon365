@@ -16,6 +16,14 @@ import {
   XCircle,
   ShieldCheck,
   Clock,
+  Eye,
+  BarChart3,
+  Edit3,
+  Send,
+  ThumbsUp,
+  ThumbsDown,
+  Tag,
+  X,
 } from "lucide-react";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
@@ -59,14 +67,64 @@ interface SegmentPreviewResult {
   }[];
 }
 
-interface CampaignItem {
+interface PricingRuleItem {
   id: string;
   name: string;
+  rule_type: string;
+  adjustment_type: string;
+  adjustment_value: string | number;
+  max_adjustment?: string | number | null;
+  conditions?: Record<string, any>;
+  is_active: boolean;
+}
+
+interface CampaignItem {
+  id: string;
+  segment_id?: string | null;
+  name: string;
+  description?: string | null;
   campaign_type: string;
   template_key: string;
+  template_vars?: Record<string, any>;
+  pricing_rule_id?: string | null;
+  offer_details?: Record<string, any>;
   schedule_at: string;
   status: string;
+  approval_status: string;
+  approval_note?: string | null;
   stats: Record<string, any>;
+}
+
+interface CampaignPreviewData {
+  campaign_id: string;
+  template_key: string;
+  rendered_message_preview: string;
+  audience_matched: number;
+  eligible_opted_in: number;
+  excluded_opt_out: number;
+  sample_recipients: {
+    customer_id: string;
+    full_name: string;
+    masked_phone: string;
+    total_spend: string | number;
+  }[];
+  validated_offer: Record<string, any>;
+}
+
+interface CampaignAnalyticsData {
+  campaign_id: string;
+  status: string;
+  approval_status: string;
+  total_recipients: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  skipped_opt_out: number;
+  skipped_freq_cap: number;
+  booked_after_count: number;
+  delivery_rate_pct: number;
+  read_rate_pct: number;
 }
 
 export default function MarketingRetentionPage() {
@@ -74,6 +132,7 @@ export default function MarketingRetentionPage() {
   const { activeBranch } = useBranch();
 
   const canManageMarketing = hasPermission("marketing.manage");
+  const canApproveMarketing = hasPermission("marketing.approve");
 
   const [activeTab, setActiveTab] = useState<"rules" | "segments" | "campaigns">("rules");
   const [statusMsg, setStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -82,6 +141,7 @@ export default function MarketingRetentionPage() {
   const [rules, setRules] = useState<RetentionRuleItem[]>([]);
   const [segments, setSegments] = useState<CustomerSegmentItem[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
+  const [pricingRules, setPricingRules] = useState<PricingRuleItem[]>([]);
 
   // Segment Builder / Preview State
   const [newSegName, setNewSegName] = useState("");
@@ -90,17 +150,33 @@ export default function MarketingRetentionPage() {
   const [ruleValue, setRuleValue] = useState("60");
   const [previewResult, setPreviewResult] = useState<SegmentPreviewResult | null>(null);
 
-  // Campaign Form State
+  // Campaign Form & Inspection State
+  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
   const [campName, setCampName] = useState("");
+  const [campDescription, setCampDescription] = useState("");
   const [campType, setCampType] = useState<"festive_offer" | "inactive_winback" | "repeat_service_reminder" | "birthday_offer">("festive_offer");
   const [campSegmentId, setCampSegmentId] = useState("");
   const [campOfferText, setCampOfferText] = useState("20% privilege on hair & skin rituals this week");
+  const [campScheduleAt, setCampScheduleAt] = useState("");
+  const [offerMode, setOfferMode] = useState<"none" | "existing_rule" | "new_promo">("none");
+  const [selectedPricingRuleId, setSelectedPricingRuleId] = useState("");
+  const [promoCode, setPromoCode] = useState("");
+  const [discountType, setDiscountType] = useState<"percent" | "fixed">("percent");
+  const [discountValue, setDiscountValue] = useState("15");
+  const [maxDiscount, setMaxDiscount] = useState("500");
+  const [minSubtotal, setMinSubtotal] = useState("");
+  const [validFrom, setValidFrom] = useState("");
+  const [validTo, setValidTo] = useState("");
+  const [submitForApproval, setSubmitForApproval] = useState(true);
+
+  const [campPreview, setCampPreview] = useState<CampaignPreviewData | null>(null);
+  const [campAnalytics, setCampAnalytics] = useState<CampaignAnalyticsData | null>(null);
 
   const loadAll = useCallback(async () => {
     if (!token || !canManageMarketing) return;
     const branchParam = activeBranch ? `?branch_id=${activeBranch.id}` : "";
     try {
-      const [rRes, sRes, cRes] = await Promise.all([
+      const [rRes, sRes, cRes, pRes] = await Promise.all([
         fetch(`${API_BASE_URL}/marketing/retention-rules${branchParam}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
@@ -108,6 +184,9 @@ export default function MarketingRetentionPage() {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(`${API_BASE_URL}/marketing/campaigns${branchParam}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_BASE_URL}/marketing/pricing-rules${branchParam}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
       ]);
@@ -118,6 +197,7 @@ export default function MarketingRetentionPage() {
         if (!campSegmentId && sData.length > 0) setCampSegmentId(sData[0].id);
       }
       if (cRes.ok) setCampaigns(await cRes.json());
+      if (pRes.ok) setPricingRules(await pRes.json());
     } catch {
       setStatusMsg({ type: "error", text: "Failed to load retention automation settings." });
     }
@@ -266,31 +346,206 @@ export default function MarketingRetentionPage() {
     }
   };
 
-  const handleCreateCampaign = async (e: React.FormEvent) => {
+  const extractErrorMessage = async (res: Response, fallback: string) => {
+    try {
+      const errData = await res.json();
+      if (typeof errData?.detail === "string") return errData.detail;
+      if (errData?.detail?.message) return errData.detail.message;
+      if (Array.isArray(errData?.detail)) return errData.detail.map((d: any) => d.msg).join(", ");
+    } catch {
+      // ignore json parse failures
+    }
+    return fallback;
+  };
+
+  const resetCampaignForm = () => {
+    setEditingCampaignId(null);
+    setCampName("");
+    setCampDescription("");
+    setCampType("festive_offer");
+    setCampOfferText("20% privilege on hair & skin rituals this week");
+    setCampScheduleAt("");
+    setOfferMode("none");
+    setSelectedPricingRuleId("");
+    setPromoCode("");
+    setDiscountType("percent");
+    setDiscountValue("15");
+    setMaxDiscount("500");
+    setMinSubtotal("");
+    setValidFrom("");
+    setValidTo("");
+    setSubmitForApproval(true);
+  };
+
+  const handleStartEditCampaign = (c: CampaignItem) => {
+    setEditingCampaignId(c.id);
+    setCampName(c.name);
+    setCampDescription(c.description || "");
+    setCampType((c.campaign_type as any) || "festive_offer");
+    setCampSegmentId(c.segment_id || "");
+    setCampOfferText(c.template_vars?.offer_text || "");
+    if (c.schedule_at) {
+      const dt = new Date(c.schedule_at);
+      const localIso = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      setCampScheduleAt(localIso);
+    } else {
+      setCampScheduleAt("");
+    }
+    if (c.pricing_rule_id && !c.offer_details?.promo_code) {
+      setOfferMode("existing_rule");
+      setSelectedPricingRuleId(c.pricing_rule_id);
+    } else if (c.offer_details && Object.keys(c.offer_details).length > 0) {
+      setOfferMode("new_promo");
+      setPromoCode(c.offer_details.promo_code || "");
+      setDiscountType(c.offer_details.discount_type === "fixed" ? "fixed" : "percent");
+      setDiscountValue(String(c.offer_details.discount_value ?? "15"));
+      setMaxDiscount(c.offer_details.max_discount ? String(c.offer_details.max_discount) : "");
+      setMinSubtotal(c.offer_details.min_subtotal ? String(c.offer_details.min_subtotal) : "");
+      setValidFrom(c.offer_details.valid_from || "");
+      setValidTo(c.offer_details.valid_to || "");
+    } else {
+      setOfferMode("none");
+    }
+  };
+
+  const handleSaveCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !campName.trim()) return;
     setBusy(true);
     setStatusMsg(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/marketing/campaigns`, {
+      const payload: Record<string, any> = {
+        branch_id: activeBranch?.id || null,
+        segment_id: campSegmentId || null,
+        name: campName.trim(),
+        description: campDescription.trim() || null,
+        campaign_type: campType,
+        template_key: campType,
+        offer_text: campOfferText.trim(),
+        schedule_at: campScheduleAt ? new Date(campScheduleAt).toISOString() : null,
+      };
+      if (offerMode === "existing_rule" && selectedPricingRuleId) {
+        payload.pricing_rule_id = selectedPricingRuleId;
+      } else if (offerMode === "new_promo") {
+        payload.offer = {
+          promo_code: promoCode.trim() ? promoCode.trim().toUpperCase() : null,
+          discount_type: discountType,
+          discount_value: Number(discountValue),
+          max_discount: maxDiscount ? Number(maxDiscount) : null,
+          min_subtotal: minSubtotal ? Number(minSubtotal) : null,
+          valid_from: validFrom || null,
+          valid_to: validTo || null,
+        };
+      }
+      if (!editingCampaignId) {
+        payload.submit_for_approval = submitForApproval;
+      }
+
+      const url = editingCampaignId
+        ? `${API_BASE_URL}/marketing/campaigns/${editingCampaignId}`
+        : `${API_BASE_URL}/marketing/campaigns`;
+      const res = await fetch(url, {
+        method: editingCampaignId ? "PUT" : "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(await extractErrorMessage(res, "Failed to save campaign."));
+      }
+      setStatusMsg({
+        type: "success",
+        text: editingCampaignId
+          ? "Updated campaign (pending approval before sending)."
+          : submitForApproval
+          ? "Created campaign and submitted for owner approval."
+          : "Saved campaign draft.",
+      });
+      resetCampaignForm();
+      await loadAll();
+    } catch (e: any) {
+      setStatusMsg({ type: "error", text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCampaignApproval = async (id: string, action: "submit" | "approve" | "reject") => {
+    if (!token) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      let note: string | undefined;
+      if (action === "reject") {
+        const entered = window.prompt("Optional rejection reason/note:");
+        if (entered === null) {
+          setBusy(false);
+          return;
+        }
+        note = entered.trim() || undefined;
+      }
+      const res = await fetch(`${API_BASE_URL}/marketing/campaigns/${id}/${action}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          branch_id: activeBranch?.id || null,
-          segment_id: campSegmentId || null,
-          name: campName.trim(),
-          campaign_type: campType,
-          template_key: campType,
-          offer_text: campOfferText.trim(),
-        }),
+        body: action === "submit" ? undefined : JSON.stringify({ note }),
       });
-      if (!res.ok) throw new Error("Failed to schedule campaign.");
-      setCampName("");
-      setStatusMsg({ type: "success", text: "Scheduled campaign successfully." });
+      if (!res.ok) {
+        throw new Error(await extractErrorMessage(res, `Failed to ${action} campaign.`));
+      }
+      setStatusMsg({
+        type: "success",
+        text:
+          action === "approve"
+            ? "Campaign approved & scheduled for delivery."
+            : action === "reject"
+            ? "Campaign rejected."
+            : "Campaign submitted for approval.",
+      });
       await loadAll();
+    } catch (e: any) {
+      setStatusMsg({ type: "error", text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePreviewCampaign = async (id: string) => {
+    if (!token) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/marketing/campaigns/${id}/preview`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        throw new Error(await extractErrorMessage(res, "Failed to generate campaign preview."));
+      }
+      setCampPreview(await res.json());
+    } catch (e: any) {
+      setStatusMsg({ type: "error", text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleViewAnalytics = async (id: string) => {
+    if (!token) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/marketing/campaigns/${id}/analytics`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        throw new Error(await extractErrorMessage(res, "Failed to load campaign analytics."));
+      }
+      setCampAnalytics(await res.json());
     } catch (e: any) {
       setStatusMsg({ type: "error", text: e.message });
     } finally {
@@ -310,7 +565,7 @@ export default function MarketingRetentionPage() {
         },
         body: JSON.stringify({ status: nextStatus }),
       });
-      if (!res.ok) throw new Error("Failed to update campaign status.");
+      if (!res.ok) throw new Error(await extractErrorMessage(res, "Failed to update campaign status."));
       await loadAll();
     } catch (e: any) {
       setStatusMsg({ type: "error", text: e.message });
@@ -706,136 +961,510 @@ export default function MarketingRetentionPage() {
       )}
 
       {activeTab === "campaigns" && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <form
-            onSubmit={handleCreateCampaign}
-            className="p-5 rounded-2xl border border-border bg-card space-y-3 text-xs h-fit"
-          >
-            <h3 className="font-semibold text-sm text-foreground">Schedule New Campaign</h3>
-            <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">Campaign Name</label>
-              <input
-                type="text"
-                value={campName}
-                onChange={(e) => setCampName(e.target.value)}
-                placeholder="Festive Hair Spa Privilege"
-                required
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">Template</label>
-              <select
-                value={campType}
-                onChange={(e) => setCampType(e.target.value as any)}
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background"
-              >
-                <option value="festive_offer">Festive Offer (`festive_offer`)</option>
-                <option value="inactive_winback">Inactive Win-Back (`inactive_winback`)</option>
-                <option value="birthday_offer">Birthday Privilege (`birthday_offer`)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">Target Segment</label>
-              <select
-                value={campSegmentId}
-                onChange={(e) => setCampSegmentId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background"
-              >
-                <option value="">All Opted-In Customers</option>
-                {segments.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-muted-foreground mb-1">Offer Text</label>
-              <textarea
-                rows={2}
-                value={campOfferText}
-                onChange={(e) => setCampOfferText(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-border bg-background"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full py-2 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90 disabled:opacity-50"
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <form
+              onSubmit={handleSaveCampaign}
+              className="p-5 rounded-2xl border border-border bg-card space-y-3 text-xs h-fit"
             >
-              Schedule Campaign
-            </button>
-          </form>
-
-          <div className="lg:col-span-2 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-foreground text-sm">Campaign History & Queue</h3>
-              <button
-                type="button"
-                onClick={handleProcessCampaignsNow}
-                disabled={busy}
-                className="px-3.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>Process Due Campaigns</span>
-              </button>
-            </div>
-            <div className="space-y-2.5 text-xs">
-              {campaigns.length === 0 ? (
-                <div className="p-6 rounded-2xl border border-border bg-card text-center text-muted-foreground">
-                  No marketing campaigns scheduled yet.
-                </div>
-              ) : (
-                campaigns.map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-4 rounded-2xl border border-border bg-card flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-sm text-foreground">
+                  {editingCampaignId ? "Edit Campaign" : "Create Marketing Campaign"}
+                </h3>
+                {editingCampaignId && (
+                  <button
+                    type="button"
+                    onClick={resetCampaignForm}
+                    className="text-[11px] font-semibold text-muted-foreground hover:text-foreground"
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-foreground">{c.name}</span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted">
-                          {c.status}
-                        </span>
+                    Cancel edit
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">Campaign Name</label>
+                <input
+                  type="text"
+                  value={campName}
+                  onChange={(e) => setCampName(e.target.value)}
+                  placeholder="Festive Hair Spa Privilege"
+                  required
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">Description (Optional)</label>
+                <input
+                  type="text"
+                  value={campDescription}
+                  onChange={(e) => setCampDescription(e.target.value)}
+                  placeholder="Targeted weekend retention promotion"
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">WhatsApp Template</label>
+                <select
+                  value={campType}
+                  onChange={(e) => setCampType(e.target.value as any)}
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                >
+                  <option value="festive_offer">Festive Offer (`festive_offer`)</option>
+                  <option value="inactive_winback">Inactive Win-Back (`inactive_winback`)</option>
+                  <option value="repeat_service_reminder">Repeat Service Reminder (`repeat_service_reminder`)</option>
+                  <option value="birthday_offer">Birthday Privilege (`birthday_offer`)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">Target Audience Segment</label>
+                <select
+                  value={campSegmentId}
+                  onChange={(e) => setCampSegmentId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                >
+                  <option value="">All Opted-In Customers</option>
+                  {segments.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">Schedule Date & Time</label>
+                <input
+                  type="datetime-local"
+                  value={campScheduleAt}
+                  onChange={(e) => setCampScheduleAt(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-muted-foreground mb-1">Template Offer Copy</label>
+                <textarea
+                  rows={2}
+                  value={campOfferText}
+                  onChange={(e) => setCampOfferText(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-border space-y-2.5">
+                <label className="block text-[11px] font-semibold text-foreground">
+                  Approved Pricing / Promo Rule (Server Validated)
+                </label>
+                <select
+                  value={offerMode}
+                  onChange={(e) => setOfferMode(e.target.value as any)}
+                  className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                >
+                  <option value="none">Informational Only (No Promo Discount)</option>
+                  <option value="existing_rule">Link Existing Pricing Rule</option>
+                  <option value="new_promo">Create Campaign Promo Rule (Enforces Max Cap)</option>
+                </select>
+
+                {offerMode === "existing_rule" && (
+                  <select
+                    value={selectedPricingRuleId}
+                    onChange={(e) => setSelectedPricingRuleId(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 rounded-lg border border-border bg-background"
+                  >
+                    <option value="">Select approved pricing rule...</option>
+                    {pricingRules.map((pr) => (
+                      <option key={pr.id} value={pr.id}>
+                        {pr.name} ({pr.adjustment_type === "percent" ? `${pr.adjustment_value}%` : `₹${pr.adjustment_value}`})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {offerMode === "new_promo" && (
+                  <div className="p-3 rounded-xl border border-border bg-muted/30 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Promo Code</label>
+                        <input
+                          type="text"
+                          value={promoCode}
+                          onChange={(e) => setPromoCode(e.target.value)}
+                          placeholder="FESTIVE15"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background uppercase"
+                        />
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Sent: {c.stats.sent ?? 0} • Opt-Out Skipped: {c.stats.skipped_opt_out ?? 0} • Freq-Capped:{" "}
-                        {c.stats.skipped_freq_cap ?? 0}
-                      </p>
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Discount Type</label>
+                        <select
+                          value={discountType}
+                          onChange={(e) => setDiscountType(e.target.value as any)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background"
+                        >
+                          <option value="percent">Percent (%)</option>
+                          <option value="fixed">Fixed (₹)</option>
+                        </select>
+                      </div>
                     </div>
-                    {c.status === "scheduled" && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleCampaignAction(c.id, "paused")}
-                          className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted flex items-center gap-1"
-                        >
-                          <Pause className="w-3 h-3" /> Pause
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCampaignAction(c.id, "cancelled")}
-                          className="px-2.5 py-1 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 flex items-center gap-1"
-                        >
-                          <XCircle className="w-3 h-3" /> Cancel
-                        </button>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Value</label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.01"
+                          value={discountValue}
+                          onChange={(e) => setDiscountValue(e.target.value)}
+                          required
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background"
+                        />
                       </div>
-                    )}
-                    {c.status === "paused" && (
-                      <button
-                        type="button"
-                        onClick={() => handleCampaignAction(c.id, "scheduled")}
-                        className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted font-semibold"
-                      >
-                        Resume
-                      </button>
-                    )}
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Max ₹ Cap</label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.01"
+                          value={maxDiscount}
+                          onChange={(e) => setMaxDiscount(e.target.value)}
+                          placeholder="500"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Min Bill ₹</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={minSubtotal}
+                          onChange={(e) => setMinSubtotal(e.target.value)}
+                          placeholder="1000"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Valid From</label>
+                        <input
+                          type="date"
+                          value={validFrom}
+                          onChange={(e) => setValidFrom(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-muted-foreground mb-0.5">Valid To</label>
+                        <input
+                          type="date"
+                          value={validTo}
+                          onChange={(e) => setValidTo(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-border bg-background"
+                        />
+                      </div>
+                    </div>
                   </div>
-                ))
+                )}
+              </div>
+
+              {!editingCampaignId && (
+                <label className="flex items-center gap-2 pt-1 text-[11px] text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={submitForApproval}
+                    onChange={(e) => setSubmitForApproval(e.target.checked)}
+                    className="rounded border-border"
+                  />
+                  <span>Submit immediately for owner approval</span>
+                </label>
               )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold hover:bg-primary/90 disabled:opacity-50"
+              >
+                {editingCampaignId ? "Update Campaign" : submitForApproval ? "Save & Submit for Approval" : "Save as Draft"}
+              </button>
+            </form>
+
+            <div className="lg:col-span-2 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-foreground text-sm">Campaign Approval Queue & Delivery</h3>
+                <button
+                  type="button"
+                  onClick={handleProcessCampaignsNow}
+                  disabled={busy}
+                  className="px-3.5 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Process Due Approved Campaigns</span>
+                </button>
+              </div>
+              <div className="space-y-2.5 text-xs">
+                {campaigns.length === 0 ? (
+                  <div className="p-6 rounded-2xl border border-border bg-card text-center text-muted-foreground">
+                    No marketing campaigns created yet.
+                  </div>
+                ) : (
+                  campaigns.map((c) => (
+                    <div
+                      key={c.id}
+                      className="p-4 rounded-2xl border border-border bg-card space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-sm text-foreground">{c.name}</span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted">
+                              {c.status}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                                c.approval_status === "approved"
+                                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                  : c.approval_status === "rejected"
+                                  ? "bg-red-50 text-red-800 border-red-200"
+                                  : "bg-amber-50 text-amber-800 border-amber-200"
+                              }`}
+                            >
+                              {c.approval_status.replace("_", " ")}
+                            </span>
+                            {c.offer_details?.promo_code && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/10 text-primary flex items-center gap-1">
+                                <Tag className="w-2.5 h-2.5" />
+                                {c.offer_details.promo_code}
+                              </span>
+                            )}
+                          </div>
+                          {c.description && <p className="text-[11px] text-muted-foreground">{c.description}</p>}
+                          <p className="text-[11px] text-muted-foreground">
+                            Scheduled: {new Date(c.schedule_at).toLocaleString()} • Sent: {c.stats.sent ?? 0} •
+                            Opt-Out Skipped: {c.stats.skipped_opt_out ?? 0} • Freq-Capped:{" "}
+                            {c.stats.skipped_freq_cap ?? 0}
+                          </p>
+                          {c.approval_note && (
+                            <p className="text-[11px] text-amber-800">Note: {c.approval_note}</p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handlePreviewCampaign(c.id)}
+                            className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted flex items-center gap-1"
+                          >
+                            <Eye className="w-3 h-3" /> Preview
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleViewAnalytics(c.id)}
+                            className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted flex items-center gap-1"
+                          >
+                            <BarChart3 className="w-3 h-3" /> Analytics
+                          </button>
+
+                          {["draft", "pending_approval", "paused", "scheduled"].includes(c.status) && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditCampaign(c)}
+                              className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted flex items-center gap-1"
+                            >
+                              <Edit3 className="w-3 h-3" /> Edit
+                            </button>
+                          )}
+
+                          {(c.status === "draft" || c.approval_status === "rejected") && (
+                            <button
+                              type="button"
+                              onClick={() => handleCampaignApproval(c.id, "submit")}
+                              className="px-2.5 py-1 rounded-lg border border-primary/30 text-primary hover:bg-primary/5 flex items-center gap-1 font-semibold"
+                            >
+                              <Send className="w-3 h-3" /> Submit
+                            </button>
+                          )}
+
+                          {canApproveMarketing && c.approval_status === "pending_approval" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleCampaignApproval(c.id, "approve")}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1 font-semibold"
+                              >
+                                <ThumbsUp className="w-3 h-3" /> Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCampaignApproval(c.id, "reject")}
+                                className="px-2.5 py-1 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 flex items-center gap-1 font-semibold"
+                              >
+                                <ThumbsDown className="w-3 h-3" /> Reject
+                              </button>
+                            </>
+                          )}
+
+                          {c.status === "scheduled" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleCampaignAction(c.id, "paused")}
+                                className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted flex items-center gap-1"
+                              >
+                                <Pause className="w-3 h-3" /> Pause
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCampaignAction(c.id, "cancelled")}
+                                className="px-2.5 py-1 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 flex items-center gap-1"
+                              >
+                                <XCircle className="w-3 h-3" /> Cancel
+                              </button>
+                            </>
+                          )}
+
+                          {c.status === "paused" && c.approval_status === "approved" && (
+                            <button
+                              type="button"
+                              onClick={() => handleCampaignAction(c.id, "scheduled")}
+                              className="px-2.5 py-1 rounded-lg border border-border hover:bg-muted font-semibold"
+                            >
+                              Resume
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </div>
+
+          {campPreview && (
+            <div className="p-5 rounded-2xl border border-primary/30 bg-card space-y-4 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-primary" />
+                  <h4 className="font-semibold text-sm text-foreground">
+                    Campaign Template & Audience Preview (`{campPreview.template_key}`)
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCampPreview(null)}
+                  className="p-1 rounded-lg hover:bg-muted text-muted-foreground"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold text-muted-foreground">Rendered WhatsApp Message</p>
+                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 text-foreground whitespace-pre-wrap">
+                    {campPreview.rendered_message_preview}
+                  </div>
+                  {Object.keys(campPreview.validated_offer || {}).length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-muted/50 border border-border text-[11px]">
+                      Validated Offer:{" "}
+                      {campPreview.validated_offer.promo_code ? `${campPreview.validated_offer.promo_code} • ` : ""}
+                      {campPreview.validated_offer.discount_type === "percent"
+                        ? `${campPreview.validated_offer.discount_value}% off`
+                        : `₹${campPreview.validated_offer.discount_value} off`}
+                      {campPreview.validated_offer.pricing_rule_id && " (Linked to PricingRule)"}
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    <span className="px-2.5 py-1 rounded-full bg-muted font-semibold">
+                      Matched: {campPreview.audience_matched}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                      Eligible Opted-In: {campPreview.eligible_opted_in}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                      Opt-Out Excluded: {campPreview.excluded_opt_out}
+                    </span>
+                  </div>
+                  <div className="border border-border rounded-xl divide-y divide-border overflow-hidden">
+                    {campPreview.sample_recipients.length === 0 ? (
+                      <p className="p-3 text-muted-foreground">No eligible opted-in sample recipients.</p>
+                    ) : (
+                      campPreview.sample_recipients.map((r) => (
+                        <div key={r.customer_id} className="p-2 flex items-center justify-between">
+                          <div>
+                            <span className="font-semibold text-foreground">{r.full_name}</span>
+                            <span className="ml-2 text-muted-foreground">{r.masked_phone}</span>
+                          </div>
+                          <span className="font-semibold">₹{r.total_spend}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {campAnalytics && (
+            <div className="p-5 rounded-2xl border border-border bg-card space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-primary" />
+                  <h4 className="font-semibold text-sm text-foreground">
+                    Campaign Delivery & Conversion Tracking
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCampAnalytics(null)}
+                  className="p-1 rounded-lg hover:bg-muted text-muted-foreground"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+                <div className="p-3 rounded-xl border border-border bg-background">
+                  <p className="text-[11px] text-muted-foreground">Sent</p>
+                  <p className="text-base font-bold text-foreground">{campAnalytics.sent}</p>
+                </div>
+                <div className="p-3 rounded-xl border border-border bg-background">
+                  <p className="text-[11px] text-muted-foreground">Delivered</p>
+                  <p className="text-base font-bold text-emerald-700">
+                    {campAnalytics.delivered} ({campAnalytics.delivery_rate_pct}%)
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-border bg-background">
+                  <p className="text-[11px] text-muted-foreground">Read</p>
+                  <p className="text-base font-bold text-primary">
+                    {campAnalytics.read} ({campAnalytics.read_rate_pct}%)
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-border bg-background">
+                  <p className="text-[11px] text-muted-foreground">Failed</p>
+                  <p className="text-base font-bold text-red-700">{campAnalytics.failed}</p>
+                </div>
+                <div className="p-3 rounded-xl border border-border bg-background">
+                  <p className="text-[11px] text-muted-foreground">Opt-Out Skipped</p>
+                  <p className="text-base font-bold text-foreground">{campAnalytics.skipped_opt_out}</p>
+                </div>
+                <div className="p-3 rounded-xl border border-border bg-background">
+                  <p className="text-[11px] text-muted-foreground">Freq-Capped</p>
+                  <p className="text-base font-bold text-foreground">{campAnalytics.skipped_freq_cap}</p>
+                </div>
+                <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50">
+                  <p className="text-[11px] text-emerald-800">7d Booked After</p>
+                  <p className="text-base font-bold text-emerald-900">{campAnalytics.booked_after_count}</p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

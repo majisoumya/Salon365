@@ -744,6 +744,10 @@ class RetentionService:
         run_sum = CampaignRunSummaryResponse(campaigns_processed=len(campaigns))
 
         for camp in campaigns:
+            if camp.approval_status != "approved":
+                run_sum.skipped_unapproved += 1
+                continue
+
             br_res = await db.execute(
                 select(Branch).where(
                     Branch.organization_id == camp.organization_id,

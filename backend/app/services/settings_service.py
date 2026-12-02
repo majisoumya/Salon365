@@ -24,6 +24,8 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
     "notifications.reminder_offsets_hours": [24, 2],
     "notifications.enable_booking_notifications": True,
     "notifications.max_marketing_per_week": 2,
+    "marketing.max_discount_percent": 40,
+    "marketing.max_discount_fixed": 2500,
     "notifications.staff_escalation_phones": [],
     "notifications.quiet_hours_start": "21:00",
     "notifications.quiet_hours_end": "09:00",

@@ -403,6 +403,7 @@ async def test_campaign_processing_consent_and_deduplication():
         template_vars={"offer_text": "20% off Spa"},
         schedule_at=day_utc - timedelta(minutes=5),
         status="scheduled",
+        approval_status="approved",
     )
     c_ok = Customer(id=uuid.uuid4(), organization_id=org_id, full_name="OptIn", phone_e164="+919800000001", marketing_opt_in=True, whatsapp_opt_in=True, preferred_branch_id=branch_id)
     c_no = Customer(id=uuid.uuid4(), organization_id=org_id, full_name="OptOut", phone_e164="+919800000002", marketing_opt_in=False, whatsapp_opt_in=True, preferred_branch_id=branch_id)

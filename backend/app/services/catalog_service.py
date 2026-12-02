@@ -135,11 +135,12 @@ class CatalogService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="category.created",
                 entity_type="service_categories",
-                entity_id=category.id,
-                details={"name": category.name, "icon": category.icon},
+                entity_id=str(category.id),
+                after_state={"name": category.name, "icon": category.icon},
             )
         )
         await db.commit()
@@ -199,11 +200,12 @@ class CatalogService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="category.updated",
                 entity_type="service_categories",
-                entity_id=category.id,
-                details={"name": category.name, "is_active": category.is_active},
+                entity_id=str(category.id),
+                after_state={"name": category.name, "is_active": category.is_active},
             )
         )
         await db.commit()
@@ -252,11 +254,12 @@ class CatalogService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="category.deleted",
                 entity_type="service_categories",
-                entity_id=category_id,
-                details={"name": category.name},
+                entity_id=str(category_id),
+                after_state={"name": category.name},
             )
         )
         await db.commit()
@@ -448,11 +451,12 @@ class CatalogService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="service.created",
                 entity_type="services",
-                entity_id=service.id,
-                details={
+                entity_id=str(service.id),
+                after_state={
                     "name": service.name,
                     "default_price": str(service.default_price),
                     "default_duration_min": service.default_duration_min,
@@ -546,11 +550,12 @@ class CatalogService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="service.updated",
                 entity_type="services",
-                entity_id=service.id,
-                details={"name": service.name, "is_active": service.is_active},
+                entity_id=str(service.id),
+                after_state={"name": service.name, "is_active": service.is_active},
             )
         )
 
@@ -606,11 +611,12 @@ class CatalogService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="service.archived",
                 entity_type="services",
-                entity_id=service.id,
-                details={"name": service.name, "soft_deleted": True},
+                entity_id=str(service.id),
+                after_state={"name": service.name, "soft_deleted": True},
             )
         )
         await db.commit()
@@ -737,15 +743,18 @@ class CatalogService:
                 is_active=config.is_active,
             )
             db.add(bs)
+            await db.flush()
 
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="branch_service.configured",
                 entity_type="branch_services",
-                entity_id=bs.id,
-                details={
+                entity_id=str(bs.id),
+                after_state={
                     "branch_id": str(branch_id),
                     "service_id": str(service_id),
                     "duration_min": duration,
@@ -822,15 +831,17 @@ class CatalogService:
             valid_to=data.valid_to,
         )
         db.add(sp)
+        await db.flush()
 
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="service_price.created",
                 entity_type="service_prices",
-                entity_id=sp.id,
-                details={
+                entity_id=str(sp.id),
+                after_state={
                     "branch_service_id": str(branch_service_id),
                     "price": str(data.price),
                     "staff_id": str(data.staff_id) if data.staff_id else None,

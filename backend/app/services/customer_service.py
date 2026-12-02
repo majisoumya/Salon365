@@ -336,11 +336,13 @@ class CustomerService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=customer.preferred_branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="customer.created",
                 entity_type="customers",
-                entity_id=customer.id,
-                details={
+                entity_id=str(customer.id),
+                after_state={
                     "full_name": customer.full_name,
                     "phone": customer.phone_e164,
                     "source": customer.source,
@@ -453,11 +455,13 @@ class CustomerService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=cust.preferred_branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="customer.updated",
                 entity_type="customers",
-                entity_id=cust.id,
-                details={"full_name": cust.full_name, "marketing_opt_in": cust.marketing_opt_in},
+                entity_id=str(cust.id),
+                after_state={"full_name": cust.full_name, "marketing_opt_in": cust.marketing_opt_in},
             )
         )
 
@@ -525,11 +529,13 @@ class CustomerService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=cust.preferred_branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="customer.archived",
                 entity_type="customers",
-                entity_id=cust.id,
-                details={"full_name": cust.full_name, "soft_deleted": True},
+                entity_id=str(cust.id),
+                after_state={"full_name": cust.full_name, "soft_deleted": True},
             )
         )
         await db.commit()
@@ -583,11 +589,12 @@ class CustomerService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="customer_preferences.updated",
                 entity_type="customer_preferences",
-                entity_id=customer_id,
-                details={"is_sensitive": pref.is_sensitive, "channel": pref.communication_channel},
+                entity_id=str(customer_id),
+                after_state={"is_sensitive": pref.is_sensitive, "channel": pref.communication_channel},
             )
         )
 
@@ -634,15 +641,18 @@ class CustomerService:
             visibility=data.visibility,
         )
         db.add(note)
+        await db.flush()
 
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=data.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="customer_note.created",
                 entity_type="customer_notes",
-                entity_id=note.id,
-                details={"customer_id": str(customer_id), "visibility": data.visibility},
+                entity_id=str(note.id),
+                after_state={"customer_id": str(customer_id), "visibility": data.visibility},
             )
         )
 

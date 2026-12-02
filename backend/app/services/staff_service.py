@@ -312,11 +312,13 @@ class StaffManagementService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=staff.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff.created",
                 entity_type="staff",
-                entity_id=staff.id,
-                details={
+                entity_id=str(staff.id),
+                after_state={
                     "display_name": staff.display_name,
                     "designation": staff.designation,
                     "branch_id": str(staff.branch_id),
@@ -416,11 +418,13 @@ class StaffManagementService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=staff.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff.updated",
                 entity_type="staff",
-                entity_id=staff.id,
-                details={"display_name": staff.display_name, "is_active": staff.is_active},
+                entity_id=str(staff.id),
+                after_state={"display_name": staff.display_name, "is_active": staff.is_active},
             )
         )
 
@@ -484,11 +488,13 @@ class StaffManagementService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=staff.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff.deactivated",
                 entity_type="staff",
-                entity_id=staff.id,
-                details={"display_name": staff.display_name, "soft_deleted": True},
+                entity_id=str(staff.id),
+                after_state={"display_name": staff.display_name, "soft_deleted": True},
             )
         )
         await db.commit()
@@ -567,11 +573,13 @@ class StaffManagementService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=staff.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff_schedule.updated",
                 entity_type="staff",
-                entity_id=staff_id,
-                details={"shifts_count": len(new_entities)},
+                entity_id=str(staff_id),
+                after_state={"shifts_count": len(new_entities)},
             )
         )
 
@@ -649,15 +657,18 @@ class StaffManagementService:
             created_by=user.id,
         )
         db.add(leave_rec)
+        await db.flush()
 
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=staff.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff_leave.created",
                 entity_type="staff_leave",
-                entity_id=leave_rec.id,
-                details={
+                entity_id=str(leave_rec.id),
+                after_state={
                     "staff_id": str(staff_id),
                     "start_time": data.start_time.isoformat(),
                     "end_time": data.end_time.isoformat(),
@@ -721,11 +732,13 @@ class StaffManagementService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=leave_rec.staff.branch_id if leave_rec.staff else None,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff_leave.status_updated",
                 entity_type="staff_leave",
-                entity_id=leave_rec.id,
-                details={"new_status": status},
+                entity_id=str(leave_rec.id),
+                after_state={"new_status": status},
             )
         )
 
@@ -794,11 +807,13 @@ class StaffManagementService:
         db.add(
             AuditLog(
                 organization_id=organization_id,
-                user_id=user.id,
+                branch_id=staff.branch_id,
+                actor_type="user",
+                actor_id=str(user.id),
                 action="staff_services.assigned",
                 entity_type="staff",
-                entity_id=staff_id,
-                details={"assigned_count": len(new_assignments)},
+                entity_id=str(staff_id),
+                after_state={"assigned_count": len(new_assignments)},
             )
         )
 

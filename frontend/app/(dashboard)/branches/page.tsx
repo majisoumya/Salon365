@@ -21,6 +21,7 @@ import {
   MessageSquare,
   Send,
   ShieldCheck,
+  Bot,
 } from "lucide-react";
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -129,7 +130,16 @@ export default function BranchesPage() {
     }[]
   >([]);
   const [waTestPhone, setWaTestPhone] = useState("+919876543210");
-  const [waTestBody, setWaTestBody] = useState("Hi, I would like to check haircut slots tomorrow.");
+  const [waTestBody, setWaTestBody] = useState("Hi, what are your haircut prices and available slots tomorrow?");
+  const [aiTurnResult, setAiTurnResult] = useState<{
+    status: string;
+    reply_text: string;
+    escalated: boolean;
+    tools_used: string[];
+    guardrail_passed: boolean;
+    prompt_version: string;
+    llm_model: string;
+  } | null>(null);
 
   // Sync state when selected branch changes
   useEffect(() => {
@@ -456,6 +466,48 @@ export default function BranchesPage() {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (stRes.ok) setWaStatus(await stRes.json());
+    } catch (err: any) {
+      setStatusMessage({ type: "error", text: err.message });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleTestAiReceptionist = async () => {
+    if (!selectedBranch || !token) return;
+    setIsSubmitting(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/ai/receptionist/turn`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          branch_id: selectedBranch.id,
+          from_phone: waTestPhone,
+          message_text: waTestBody,
+          msg_type: "text",
+          send_whatsapp_reply: true,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error?.message || err?.detail || "AI receptionist turn failed.");
+      }
+      const data = await res.json();
+      setAiTurnResult(data);
+      setStatusMessage({
+        type: data.escalated ? "error" : "success",
+        text: data.escalated
+          ? `AI receptionist escalated to human staff (${data.escalation_reason || "escalated"}).`
+          : `AI receptionist replied via ${data.llm_model} (${data.tools_used?.length || 0} tool call(s)).`,
+      });
+      const convRes = await fetch(`${API_BASE_URL}/branches/${selectedBranch.id}/conversations?limit=10`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (convRes.ok) setWaConversations(await convRes.json());
     } catch (err: any) {
       setStatusMessage({ type: "error", text: err.message });
     } finally {
@@ -1303,7 +1355,40 @@ export default function BranchesPage() {
                             <Send className="w-3.5 h-3.5" />
                             <span>Send Test Booking Template</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={handleTestAiReceptionist}
+                            disabled={isSubmitting}
+                            className="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Bot className="w-3.5 h-3.5" />
+                            <span>Test AI Receptionist Turn</span>
+                          </button>
                         </div>
+                        {aiTurnResult && (
+                          <div className="mt-2 p-3 rounded-lg border border-border bg-card space-y-1.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-foreground">
+                                AI Reply ({aiTurnResult.prompt_version})
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-muted text-muted-foreground">
+                                  Tools: {aiTurnResult.tools_used.length > 0 ? aiTurnResult.tools_used.join(", ") : "none"}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                    aiTurnResult.escalated
+                                      ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                      : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  }`}
+                                >
+                                  {aiTurnResult.escalated ? "Escalated to Staff" : aiTurnResult.guardrail_passed ? "Grounded" : "Fallback"}
+                                </span>
+                              </div>
+                            </div>
+                            <p className="whitespace-pre-line text-foreground/90">{aiTurnResult.reply_text || "(AI paused - assigned to human)"}</p>
+                          </div>
+                        )}
                       </div>
                     )}
 

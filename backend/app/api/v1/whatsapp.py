@@ -161,6 +161,10 @@ async def send_whatsapp_message(
 @whatsapp_router.post("/whatsapp/sandbox/simulate-webhook")
 async def simulate_whatsapp_webhook(
     data: WhatsAppSimulateInboundRequest,
+    trigger_ai: bool = Query(
+        False,
+        description="When true, executes the Step 19 read-only AI receptionist turn after inbound webhook processing.",
+    ),
     user: UserSummary = Depends(require_permission("conversations.write")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -264,4 +268,22 @@ async def simulate_whatsapp_webhook(
         payload=payload,
         provider=adapter,
     )
-    return {"simulated": True, **result}
+
+    ai_turn = None
+    if trigger_ai and not data.simulate_status_only and data.branch_id:
+        from app.services.ai.receptionist_graph import ReceptionistService
+
+        ai_turn = (
+            await ReceptionistService.handle_turn(
+                db=db,
+                organization_id=user.organization_id,
+                branch_id=data.branch_id,
+                from_phone=from_e164,
+                message_text=data.body or "Hello",
+                msg_type=data.msg_type,
+                send_whatsapp_reply=True,
+                whatsapp_provider=adapter,
+            )
+        ).model_dump(mode="json")
+
+    return {"simulated": True, **result, "ai_turn": ai_turn}

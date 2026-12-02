@@ -29,6 +29,7 @@ from app.api.v1.pricing import router as pricing_router
 from app.api.v1.payments import router as payments_router
 from app.api.v1.wallets import router as wallets_router
 from app.api.v1.cancellations import router as cancellations_router
+from app.api.v1.ai import ai_router
 from app.api.v1.whatsapp import webhook_router as whatsapp_webhook_router, whatsapp_router
 
 api_v1_router = APIRouter(prefix="/v1")
@@ -59,3 +60,4 @@ api_v1_router.include_router(wallets_router)
 api_v1_router.include_router(cancellations_router)
 api_v1_router.include_router(whatsapp_webhook_router)
 api_v1_router.include_router(whatsapp_router)
+api_v1_router.include_router(ai_router)

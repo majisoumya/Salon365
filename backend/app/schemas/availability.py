@@ -79,6 +79,10 @@ class SlotHoldCreate(BaseModel):
     buffer_before_min: int = Field(default=0, ge=0, le=60)
     buffer_after_min: int = Field(default=0, ge=0, le=60)
     hold_duration_minutes: int = Field(default=8, ge=1, le=15)
+    replace_hold_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Optional previous tentative hold ID to release atomically in the same transaction",
+    )
 
 
 class SlotHoldResponse(BaseModel):

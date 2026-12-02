@@ -158,9 +158,15 @@ export default function CustomerBookingPage() {
   const [selectedSlot, setSelectedSlot] = useState<AvailableSlot | null>(null);
 
   // Temporary Slot Hold
-  const [activeHoldId, setActiveHoldId] = useState<string | null>(null);
+  const [activeHoldId, setActiveHoldId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      return sessionStorage.getItem("salon360_active_hold_id");
+    }
+    return null;
+  });
   const [holdExpiresAt, setHoldExpiresAt] = useState<Date | null>(null);
   const [holdSecondsRemaining, setHoldSecondsRemaining] = useState<number>(0);
+  const [isAcquiringHold, setIsAcquiringHold] = useState<boolean>(false);
 
   // Client Details Form
   const [clientForm, setClientForm] = useState({
@@ -282,11 +288,13 @@ export default function CustomerBookingPage() {
   // --------------------------------------------------------------------------
   // 2. AVAILABILITY ENGINE QUERY
   // --------------------------------------------------------------------------
-  const fetchAvailability = useCallback(async () => {
+  const fetchAvailability = useCallback(async (preserveConflict: boolean = false) => {
     if (!selectedBranchId || !selectedService || !selectedDate) return;
 
     setIsLoadingSlots(true);
-    setConflictError(null);
+    if (!preserveConflict) {
+      setConflictError(null);
+    }
     try {
       const queryParams = new URLSearchParams({
         branch_id: selectedBranchId,
@@ -324,20 +332,71 @@ export default function CustomerBookingPage() {
   // --------------------------------------------------------------------------
   // 3. TEMPORARY SLOT HOLD (8-MINUTE COUNTDOWN)
   // --------------------------------------------------------------------------
-  const handleSelectSlot = async (slot: AvailableSlot) => {
-    const previousHoldId = activeHoldId;
-    setSelectedSlot(slot);
-
-    if (previousHoldId) {
-      fetch(`${API_BASE_URL}/availability/holds/${previousHoldId}`, {
-        method: "DELETE",
-      }).catch(() => null);
+  const releaseCurrentHold = useCallback(
+    async (holdIdToRelease?: string | null) => {
+      const targetId =
+        holdIdToRelease ||
+        activeHoldId ||
+        (typeof window !== "undefined" ? sessionStorage.getItem("salon360_active_hold_id") : null);
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem("salon360_active_hold_id");
+      }
       setActiveHoldId(null);
       setHoldExpiresAt(null);
       setHoldSecondsRemaining(0);
+      if (!targetId) return;
+      try {
+        await fetch(`${API_BASE_URL}/availability/holds/${targetId}`, {
+          method: "DELETE",
+          keepalive: true,
+        });
+      } catch {
+        // Ignore network errors when releasing tentative hold
+      }
+    },
+    [activeHoldId]
+  );
+
+  // Release orphan hold if the page is closed or navigated away
+  useEffect(() => {
+    const handlePageHide = () => {
+      const targetId =
+        activeHoldId ||
+        (typeof window !== "undefined" ? sessionStorage.getItem("salon360_active_hold_id") : null);
+      if (targetId) {
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("salon360_active_hold_id");
+        }
+        fetch(`${API_BASE_URL}/availability/holds/${targetId}`, {
+          method: "DELETE",
+          keepalive: true,
+        }).catch(() => null);
+      }
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [activeHoldId]);
+
+  const handleSelectSlot = async (slot: AvailableSlot) => {
+    if (isAcquiringHold) return;
+    if (
+      activeHoldId &&
+      selectedSlot?.start_at === slot.start_at &&
+      selectedSlot?.staff_id === slot.staff_id
+    ) {
+      setConflictError(null);
+      return;
     }
 
-    // Acquire slot hold on server to pre-lock slot
+    const previousHoldId =
+      activeHoldId ||
+      (typeof window !== "undefined" ? sessionStorage.getItem("salon360_active_hold_id") : null);
+
+    setIsAcquiringHold(true);
+    setConflictError(null);
+    setSelectedSlot(slot);
+
+    // Atomically replace any previous hold inside the same backend DB transaction
     try {
       const holdRes = await fetch(`${API_BASE_URL}/availability/holds`, {
         method: "POST",
@@ -349,21 +408,29 @@ export default function CustomerBookingPage() {
           starts_at: slot.start_at,
           duration_min: slot.duration_min,
           hold_duration_minutes: 8,
+          replace_hold_id: previousHoldId,
         }),
       });
 
       if (holdRes.ok) {
         const holdData = await holdRes.json();
         setActiveHoldId(holdData.hold_id);
+        if (typeof window !== "undefined") {
+          sessionStorage.setItem("salon360_active_hold_id", holdData.hold_id);
+        }
         const exp = new Date(holdData.expires_at);
         setHoldExpiresAt(exp);
       } else if (holdRes.status === 409) {
         // Slot is already held or booked!
+        setSelectedSlot(null);
+        await releaseCurrentHold(previousHoldId);
         setConflictError("This slot was just selected by another client. Please choose another time.");
-        fetchAvailability();
+        fetchAvailability(true);
       }
     } catch (err) {
       console.error("Hold acquisition error", err);
+    } finally {
+      setIsAcquiringHold(false);
     }
   };
 
@@ -503,20 +570,27 @@ export default function CustomerBookingPage() {
       if (res.status === 201) {
         const conf: BookingConfirmation = await res.json();
         setConfirmation(conf);
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("salon360_active_hold_id");
+        }
         setActiveHoldId(null);
         setHoldExpiresAt(null);
         setHoldSecondsRemaining(0);
         setCurrentStep(5); // Go to confirmed screen
       } else if (res.status === 409) {
         // GiST Exclusion Conflict (Stale Slot)
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("salon360_active_hold_id");
+        }
         setActiveHoldId(null);
         setHoldExpiresAt(null);
         setHoldSecondsRemaining(0);
+        setSelectedSlot(null);
         setConflictError(
           "We apologize! The stylist's slot was just booked by another client during your reservation. Please choose another time."
         );
         setCurrentStep(2); // Send back to slot selection
-        fetchAvailability();
+        fetchAvailability(true);
       } else {
         const err = await res.json().catch(() => null);
         alert(err?.detail || err?.error?.message || "Failed to book appointment. Please check your details.");
@@ -868,7 +942,11 @@ export default function CustomerBookingPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setCurrentStep(1)}
+                onClick={() => {
+                  releaseCurrentHold();
+                  setSelectedSlot(null);
+                  setCurrentStep(1);
+                }}
                 className="text-xs gap-1"
               >
                 <ArrowLeft className="w-3 h-3" /> Change Service
@@ -961,7 +1039,7 @@ export default function CustomerBookingPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={fetchAvailability}
+                  onClick={() => fetchAvailability(false)}
                   disabled={isLoadingSlots}
                   className="h-7 text-xs gap-1"
                 >
@@ -988,7 +1066,9 @@ export default function CustomerBookingPage() {
               ) : (
                 <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                   {slots.map((slot, idx) => {
-                    const isSelected = selectedSlot?.start_at === slot.start_at;
+                    const isSelected =
+                      selectedSlot?.start_at === slot.start_at &&
+                      selectedSlot?.staff_id === slot.staff_id;
                     return (
                       <button
                         key={idx}

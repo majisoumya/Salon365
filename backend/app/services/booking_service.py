@@ -241,6 +241,18 @@ class BookingService:
         )
 
         await BookingService.purge_expired_holds(db=db, now_utc=now_utc)
+        if data.replace_hold_id:
+            await db.execute(
+                update(DBAppointmentService)
+                .where(
+                    and_(
+                        DBAppointmentService.id == data.replace_hold_id,
+                        DBAppointmentService.status == "held",
+                        DBAppointmentService.appointment_id.is_(None),
+                    )
+                )
+                .values(status="cancelled", updated_at=now_utc)
+            )
         db.add(hold_service)
         try:
             await db.commit()

@@ -74,14 +74,20 @@ class StaffManagementService:
         if user and branch_id:
             StaffManagementService._verify_branch_scope(user, branch_id)
 
+        services_count_sq = (
+            select(func.count(StaffServiceModel.branch_service_id))
+            .where(StaffServiceModel.staff_id == Staff.id)
+            .correlate(Staff)
+            .scalar_subquery()
+        )
+
         stmt = (
             select(
                 Staff,
                 Branch.name.label("branch_name"),
-                func.count(StaffServiceModel.branch_service_id).label("services_count"),
+                services_count_sq.label("services_count"),
             )
             .join(Branch, Branch.id == Staff.branch_id)
-            .outerjoin(StaffServiceModel, StaffServiceModel.staff_id == Staff.id)
             .where(
                 Staff.organization_id == organization_id,
                 Staff.deleted_at.is_(None),
@@ -102,9 +108,7 @@ class StaffManagementService:
                 | (func.lower(Staff.phone).like(q))
             )
 
-        stmt = stmt.group_by(Staff.id, Branch.name).order_by(
-            Staff.display_name.asc()
-        )
+        stmt = stmt.order_by(Staff.display_name.asc())
 
         result = await db.execute(stmt)
         items = []

@@ -25,6 +25,11 @@ class UserSummary(BaseModel):
     roles: List[RoleBranchAssignment] = Field(default_factory=list)
     permissions: List[str] = Field(default_factory=list, description="Aggregate of all distinct permissions across roles")
 
+    @property
+    def is_owner(self) -> bool:
+        """Returns True if user holds the organization owner role or wildcard permissions."""
+        return "*" in self.permissions or any(r.role == "owner" for r in self.roles)
+
     def has_role(self, role_name: str, branch_id: Optional[uuid.UUID] = None) -> bool:
         """Checks if user possesses a specific role, either org-wide or for a branch."""
         for r in self.roles:

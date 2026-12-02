@@ -22,13 +22,13 @@ class AppException(Exception):
 
     def __init__(
         self,
-        code: str,
-        message: str,
+        code: str = "APP_ERROR",
+        message: str = "An application error occurred.",
         status_code: int = status.HTTP_400_BAD_REQUEST,
         details: Optional[Dict[str, Any]] = None,
     ):
         super().__init__(message)
-        self.code = code
+        self.code = f"HTTP_{status_code}" if code == "APP_ERROR" else code
         self.message = message
         self.status_code = status_code
         self.details = details or {}

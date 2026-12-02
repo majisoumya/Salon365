@@ -349,6 +349,18 @@ class WhatsAppService:
                 customer.marketing_opt_in = False
                 customer.marketing_opt_out_at = now_utc
                 opt_outs_processed += 1
+                if isinstance(db, AsyncSession) and customer.id:
+                    try:
+                        from app.services.marketing.retention_service import RetentionService
+
+                        await RetentionService.cancel_marketing_on_opt_out(
+                            db=db,
+                            organization_id=branch.organization_id,
+                            customer_id=customer.id,
+                            as_of=now_utc,
+                        )
+                    except Exception:
+                        pass
             elif normalized_body in OPT_IN_KEYWORDS:
                 customer.marketing_opt_in = True
                 customer.marketing_opt_in_at = now_utc

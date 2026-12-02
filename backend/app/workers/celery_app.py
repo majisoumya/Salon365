@@ -1,4 +1,4 @@
-"""Celery Application & Beat Schedule for Asynchronous Reminders & Retries."""
+"""Celery Application & Beat Schedule for Asynchronous Reminders, Retention & Campaigns."""
 
 from app.core.config import get_settings
 
@@ -8,6 +8,10 @@ BEAT_SCHEDULE = {
     "scan-due-appointment-reminders-every-5-min": {
         "task": "app.workers.reminders.run_due_reminders_task",
         "schedule": 300.0,
+    },
+    "scan-retention-and-campaigns-hourly": {
+        "task": "app.workers.reminders.run_retention_and_campaigns_task",
+        "schedule": 3600.0,
     },
 }
 

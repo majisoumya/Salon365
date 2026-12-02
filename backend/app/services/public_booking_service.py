@@ -16,7 +16,7 @@ from typing import List, Optional, Tuple
 from zoneinfo import ZoneInfo
 import asyncpg
 from fastapi import status
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -345,7 +345,28 @@ class PublicBookingService:
                 auto_commit=False,
             )
 
-        # 6. Insert Appointment
+        # 6. Consume caller's checkout hold & expire lapsed holds atomically before inserting booked slots
+        release_cond = and_(
+            DBAppointmentService.status == "held",
+            DBAppointmentService.expires_at.is_not(None),
+            DBAppointmentService.expires_at <= now_utc,
+        )
+        if data.hold_id:
+            release_cond = or_(
+                release_cond,
+                and_(
+                    DBAppointmentService.id == data.hold_id,
+                    DBAppointmentService.status == "held",
+                    DBAppointmentService.appointment_id.is_(None),
+                ),
+            )
+        await db.execute(
+            update(DBAppointmentService)
+            .where(release_cond)
+            .values(status="cancelled", updated_at=now_utc)
+        )
+
+        # Insert Appointment
         appointment = Appointment(
             id=appt_id,
             organization_id=organization_id,

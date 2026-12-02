@@ -487,6 +487,8 @@ async def test_slot_unavailable_conflict_handling(org_id, branch_id, service_id,
         # CancellationService.get_policy (org + branch BusinessSetting)
         m_rules,
         m_rules,
+        # Purge expired holds before insert
+        m_rules,
     ]
 
     # Simulate Postgres GiST Exclusion Violation on commit

@@ -325,7 +325,17 @@ export default function CustomerBookingPage() {
   // 3. TEMPORARY SLOT HOLD (8-MINUTE COUNTDOWN)
   // --------------------------------------------------------------------------
   const handleSelectSlot = async (slot: AvailableSlot) => {
+    const previousHoldId = activeHoldId;
     setSelectedSlot(slot);
+
+    if (previousHoldId) {
+      fetch(`${API_BASE_URL}/availability/holds/${previousHoldId}`, {
+        method: "DELETE",
+      }).catch(() => null);
+      setActiveHoldId(null);
+      setHoldExpiresAt(null);
+      setHoldSecondsRemaining(0);
+    }
 
     // Acquire slot hold on server to pre-lock slot
     try {
@@ -478,6 +488,7 @@ export default function CustomerBookingPage() {
         allergies_sensitivities: clientForm.isSensitive ? clientForm.allergies.trim() || null : null,
         marketing_opt_in: clientForm.marketingConsent,
         whatsapp_opt_in: clientForm.whatsappConsent,
+        hold_id: activeHoldId,
         use_wallet: Boolean(
           walletEligibility && parseFloat(walletEligibility.available_balance) > 0 && useWalletCredit
         ),
@@ -492,9 +503,15 @@ export default function CustomerBookingPage() {
       if (res.status === 201) {
         const conf: BookingConfirmation = await res.json();
         setConfirmation(conf);
+        setActiveHoldId(null);
+        setHoldExpiresAt(null);
+        setHoldSecondsRemaining(0);
         setCurrentStep(5); // Go to confirmed screen
       } else if (res.status === 409) {
         // GiST Exclusion Conflict (Stale Slot)
+        setActiveHoldId(null);
+        setHoldExpiresAt(null);
+        setHoldSecondsRemaining(0);
         setConflictError(
           "We apologize! The stylist's slot was just booked by another client during your reservation. Please choose another time."
         );

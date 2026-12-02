@@ -30,6 +30,7 @@ class PublicBookingCreate(BaseModel):
     marketing_opt_in: bool = Field(default=False, description="Explicit promotional marketing consent")
     whatsapp_opt_in: bool = Field(default=True, description="Transactional WhatsApp booking confirmations")
     use_wallet: bool = Field(default=False, description="Apply eligible customer wallet credits FEFO")
+    hold_id: Optional[uuid.UUID] = Field(None, description="Optional slot hold ID acquired during checkout to convert/release atomically")
     idempotency_key: Optional[str] = Field(None, max_length=100)
 
     @field_validator("phone")

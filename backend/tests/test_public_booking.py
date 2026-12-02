@@ -192,6 +192,8 @@ async def test_public_booking_zero_advance_confirmed(org_id, branch_id, service_
         # CancellationService.get_policy (org + branch settings)
         m_rules,
         m_rules,
+        # Release expired / active holds before inserting booked slots
+        m_rules,
         # Reloaded appointment
         m_app,
         # PaymentService.create_advance_payment_link
@@ -333,6 +335,8 @@ async def test_public_booking_advance_required_pending_payment(org_id, branch_id
         # CancellationService.get_policy (org + branch settings)
         m_rules,
         m_rules,
+        # Release expired / active holds before inserting booked slots
+        m_rules,
         # Reloaded appointment
         m_app,
         # PaymentService.create_advance_payment_link
@@ -396,6 +400,8 @@ async def test_public_booking_conflict_rejected_409(org_id, branch_id, service_i
         m_rules,
         # CancellationService.get_policy (org + branch settings)
         m_rules,
+        m_rules,
+        # Release expired / active holds before inserting booked slots
         m_rules,
     ]
 
@@ -530,3 +536,53 @@ def test_api_calendar_ics_download(test_app, branch_id, service_id, staff_id):
     assert f"attachment; filename=appointment-{str(app_id)[:8]}.ics" in res.headers["content-disposition"]
 
     test_app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_public_booking_releases_checkout_hold_id(org_id, branch_id, service_id, staff_id):
+    """Passing hold_id releases the caller's checkout hold in the same transaction before insert."""
+    from app.models.appointment import Appointment, AppointmentService as DBAppointmentService
+
+    mock_db = AsyncMock()
+    slot_time = datetime(2026, 12, 10, 5, 30, tzinfo=timezone.utc)
+    hold_id = uuid.uuid4()
+
+    branch = Branch(id=branch_id, organization_id=org_id, name="Kolkata Flagship", code="KOL01", timezone="Asia/Kolkata", is_active=True)
+    service = Service(id=service_id, name="Haircut", default_price=Decimal("800.00"), default_duration_min=45, is_active=True)
+    bs = BranchService(id=uuid.uuid4(), branch_id=branch_id, service_id=service_id, base_price=Decimal("800.00"), duration_min=45, buffer_before_min=0, buffer_after_min=0, advance_type="none", advance_value=Decimal("0.00"), is_active=True, service=service)
+    stylist = Staff(id=staff_id, branch_id=branch_id, display_name="Devika", designation="Stylist", is_active=True, is_bookable=True)
+    customer = Customer(id=uuid.uuid4(), organization_id=org_id, full_name="Ritika", phone_e164="+919830012398", source="web")
+
+    mock_app = Appointment(id=uuid.uuid4(), organization_id=org_id, branch_id=branch_id, customer_id=customer.id, status="confirmed", source="web", start_at=slot_time, end_at=slot_time + timedelta(minutes=45), subtotal=Decimal("800.00"), advance_required=Decimal("0.00"), advance_paid=Decimal("0.00"), balance_due=Decimal("800.00"), customer=customer, branch=branch)
+    mock_app.services = [DBAppointmentService(appointment_id=mock_app.id, branch_service_id=bs.id, service_id=service_id, staff_id=staff_id, starts_at=slot_time, ends_at=slot_time + timedelta(minutes=45), duration_min=45, price=Decimal("800.00"), service=service, staff=stylist)]
+
+    m_branch = MagicMock(); m_branch.scalar_one_or_none.return_value = branch
+    m_cust = MagicMock(); m_cust.scalar_one_or_none.return_value = customer
+    m_bs = MagicMock(); m_bs.scalar_one_or_none.return_value = bs
+    m_staff = MagicMock(); m_staff.scalar_one_or_none.return_value = stylist
+    m_rules = MagicMock(); m_rules.scalars.return_value.all.return_value = []
+    m_app = MagicMock(); m_app.scalar_one.return_value = mock_app
+
+    mock_db.add = MagicMock()
+    mock_db.execute.side_effect = [
+        m_branch, m_cust, m_bs, m_staff,
+        m_branch, m_bs, m_staff, m_rules,
+        m_rules, m_rules,
+        m_rules,  # release hold UPDATE statement
+        m_app,
+    ]
+
+    payload = PublicBookingCreate(
+        branch_id=branch_id,
+        full_name="Ritika",
+        phone="+919830012398",
+        hold_id=hold_id,
+        services=[PublicBookingServiceItem(service_id=service_id, staff_id=staff_id, starts_at=slot_time)],
+    )
+
+    res = await PublicBookingService.create_booking(db=mock_db, data=payload)
+    assert res.status == "confirmed"
+    release_stmt = mock_db.execute.call_args_list[-2].args[0]
+    compiled_sql = str(release_stmt)
+    assert "UPDATE appointment_services" in compiled_sql
+    assert "appointment_services.id =" in compiled_sql

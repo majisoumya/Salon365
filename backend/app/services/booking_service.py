@@ -16,7 +16,7 @@ from typing import List, Optional, Set
 from zoneinfo import ZoneInfo
 import asyncpg
 from fastapi import status
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -240,6 +240,7 @@ class BookingService:
             expires_at=expires_at,
         )
 
+        await BookingService.purge_expired_holds(db=db, now_utc=now_utc)
         db.add(hold_service)
         try:
             await db.commit()
@@ -261,6 +262,25 @@ class BookingService:
             ends_at=hold_service.ends_at,
             expires_at=hold_service.expires_at,
             status="held",
+        )
+
+    @staticmethod
+    async def purge_expired_holds(
+        db: AsyncSession,
+        now_utc: Optional[datetime] = None,
+    ) -> None:
+        """Marks TTL-expired checkout holds as cancelled so PostgreSQL GiST constraints stop blocking them."""
+        ts = now_utc or datetime.now(timezone.utc)
+        await db.execute(
+            update(DBAppointmentService)
+            .where(
+                and_(
+                    DBAppointmentService.status == "held",
+                    DBAppointmentService.expires_at.is_not(None),
+                    DBAppointmentService.expires_at <= ts,
+                )
+            )
+            .values(status="cancelled", updated_at=ts)
         )
 
     @staticmethod
@@ -475,6 +495,7 @@ class BookingService:
             )
 
         # 6. Build Appointment & Status History
+        await BookingService.purge_expired_holds(db=db)
         appointment = Appointment(
             id=appt_id,
             organization_id=organization_id,

@@ -219,6 +219,18 @@ const STATUS_CONFIG: Record<
   },
 };
 
+function toLocalDateStr(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function parseLocalDate(dateStr: string): Date {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
 // ============================================================================
 // COMPONENT
 // ============================================================================
@@ -231,10 +243,7 @@ export default function AppointmentsPage() {
 
   // State: Navigation & Filters
   const [viewMode, setViewMode] = useState<"day" | "week" | "list">("day");
-  const [selectedDate, setSelectedDate] = useState<string>(() => {
-    const today = new Date();
-    return today.toISOString().split("T")[0];
-  });
+  const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr(new Date()));
   const [staffFilter, setStaffFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -380,28 +389,26 @@ export default function AppointmentsPage() {
     setIsLoading(true);
     setError(null);
     try {
-      // Calculate start and end date range depending on view mode
-      let startDateStr = selectedDate;
-      let endDateStr = selectedDate;
+      let url = `${API_BASE_URL}/appointments?branch_id=${currentBranch.id}&limit=150`;
 
-      if (viewMode === "week") {
-        const cur = new Date(selectedDate);
-        const day = cur.getDay();
-        const diffToMon = cur.getDate() - day + (day === 0 ? -6 : 1);
-        const mon = new Date(cur.setDate(diffToMon));
-        const sun = new Date(mon);
-        sun.setDate(mon.getDate() + 6);
-        startDateStr = mon.toISOString().split("T")[0];
-        endDateStr = sun.toISOString().split("T")[0];
+      if (viewMode === "day" || viewMode === "week") {
+        let startDateStr = selectedDate;
+        let endDateStr = selectedDate;
+
+        if (viewMode === "week") {
+          const cur = parseLocalDate(selectedDate);
+          const day = cur.getDay();
+          const diffToMon = cur.getDate() - day + (day === 0 ? -6 : 1);
+          const mon = new Date(cur.getFullYear(), cur.getMonth(), diffToMon);
+          const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+          startDateStr = toLocalDateStr(mon);
+          endDateStr = toLocalDateStr(sun);
+        }
+
+        const startIso = new Date(`${startDateStr}T00:00:00`).toISOString();
+        const endIso = new Date(`${endDateStr}T23:59:59.999`).toISOString();
+        url += `&start_date=${encodeURIComponent(startIso)}&end_date=${encodeURIComponent(endIso)}`;
       }
-
-      // Range in UTC (full start of day to end of day)
-      const startIso = new Date(`${startDateStr}T00:00:00Z`).toISOString();
-      const endIso = new Date(`${endDateStr}T23:59:59Z`).toISOString();
-
-      let url = `${API_BASE_URL}/appointments?branch_id=${currentBranch.id}&start_date=${encodeURIComponent(
-        startIso
-      )}&end_date=${encodeURIComponent(endIso)}&limit=150`;
 
       if (staffFilter !== "all") {
         url += `&staff_id=${staffFilter}`;
@@ -445,7 +452,7 @@ export default function AppointmentsPage() {
     async function loadQuote() {
       setIsQuoteLoading(true);
       try {
-        const startsAtIso = new Date(`${selectedDate}T${bookingForm.timeSlot}:00Z`).toISOString();
+        const startsAtIso = new Date(`${selectedDate}T${bookingForm.timeSlot}:00`).toISOString();
         const res = await fetchWithBranch(`${API_BASE_URL}/pricing/quote`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -556,13 +563,13 @@ export default function AppointmentsPage() {
   // ============================================================================
 
   const shiftDate = (deltaDays: number) => {
-    const cur = new Date(selectedDate);
+    const cur = parseLocalDate(selectedDate);
     cur.setDate(cur.getDate() + deltaDays);
-    setSelectedDate(cur.toISOString().split("T")[0]);
+    setSelectedDate(toLocalDateStr(cur));
   };
 
   const jumpToToday = () => {
-    setSelectedDate(new Date().toISOString().split("T")[0]);
+    setSelectedDate(toLocalDateStr(new Date()));
   };
 
   const formattedSelectedDate = useMemo(() => {
@@ -720,8 +727,8 @@ export default function AppointmentsPage() {
         throw new Error("Please select a stylist.");
       }
 
-      // Combine Date + TimeSlot into ISO
-      const startsAtIso = new Date(`${selectedDate}T${bookingForm.timeSlot}:00Z`).toISOString();
+      // Combine Date + TimeSlot into ISO (local salon timezone)
+      const startsAtIso = new Date(`${selectedDate}T${bookingForm.timeSlot}:00`).toISOString();
 
       const payload = {
         branch_id: currentBranch.id,
@@ -777,7 +784,7 @@ export default function AppointmentsPage() {
     if (!selectedAppointmentId) return;
     setIsRescheduleSubmitting(true);
     try {
-      const startsAtIso = new Date(`${rescheduleForm.newDate}T${rescheduleForm.newTime}:00Z`).toISOString();
+      const startsAtIso = new Date(`${rescheduleForm.newDate}T${rescheduleForm.newTime}:00`).toISOString();
       const payload: any = {
         new_starts_at: startsAtIso,
         reason: rescheduleForm.reason.trim() || "Rescheduled via staff dashboard",
@@ -857,7 +864,7 @@ export default function AppointmentsPage() {
 
   const timeSlots = useMemo(() => {
     const slots = [];
-    for (let h = 9; h <= 20; h++) {
+    for (let h = 8; h <= 21; h++) {
       const hStr = h < 10 ? `0${h}` : `${h}`;
       slots.push(`${hStr}:00`);
       slots.push(`${hStr}:30`);
@@ -1112,11 +1119,11 @@ export default function AppointmentsPage() {
 
                           {/* Column Slots for each stylist */}
                           {staffList.map((st) => {
-                            // Find appointments for this stylist matching this hour/half-hour
+                            // Match appointment in local timezone bucketed to 30-min grid row
                             const matchingAppts = appointments.filter((a) => {
                               const aDate = new Date(a.start_at);
-                              const h = aDate.getUTCHours();
-                              const m = aDate.getUTCMinutes();
+                              const h = aDate.getHours();
+                              const m = Math.floor(aDate.getMinutes() / 30) * 30;
                               const slotStr = `${h < 10 ? `0${h}` : h}:${m < 10 ? `0${m}` : m}`;
                               const staffMatches = a.services?.some((s) => s.staff_id === st.id) || a.primary_staff_id === st.id;
                               return staffMatches && slotStr === time;
@@ -1128,7 +1135,11 @@ export default function AppointmentsPage() {
                                 className="p-1 border-r border-zinc-100 dark:border-zinc-800/60 relative hover:bg-zinc-50/40 dark:hover:bg-zinc-800/30 transition-colors last:border-r-0"
                               >
                                 {matchingAppts.map((appt) => {
-                                  const cfg = STATUS_CONFIG[appt.status];
+                                  const cfg = STATUS_CONFIG[appt.status] || STATUS_CONFIG.confirmed;
+                                  const exactTime = new Date(appt.start_at).toLocaleTimeString([], {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  });
                                   return (
                                     <div
                                       key={appt.id}
@@ -1145,7 +1156,7 @@ export default function AppointmentsPage() {
                                       </div>
                                       <div className="text-[11px] text-zinc-600 dark:text-zinc-300 font-medium truncate flex items-center gap-1">
                                         <Scissors className="w-3 h-3 text-zinc-400 inline" />
-                                        {appt.primary_service_name || "Salon Service"}
+                                        {exactTime} &bull; {appt.primary_service_name || "Salon Service"}
                                       </div>
                                       <div className="text-[10px] text-zinc-500 mt-1 flex items-center justify-between">
                                         <span>₹{appt.grand_total}</span>
@@ -1170,14 +1181,14 @@ export default function AppointmentsPage() {
           {viewMode === "week" && (
             <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
               {Array.from({ length: 7 }).map((_, idx) => {
-                const base = new Date(selectedDate);
+                const base = parseLocalDate(selectedDate);
                 const day = base.getDay();
                 const diffToMon = base.getDate() - day + (day === 0 ? -6 : 1);
-                const dayDate = new Date(base.setDate(diffToMon + idx));
-                const isoDate = dayDate.toISOString().split("T")[0];
+                const dayDate = new Date(base.getFullYear(), base.getMonth(), diffToMon + idx);
+                const isoDate = toLocalDateStr(dayDate);
 
                 const dayAppts = appointments.filter((a) => {
-                  return a.start_at.startsWith(isoDate);
+                  return toLocalDateStr(new Date(a.start_at)) === isoDate;
                 });
 
                 const isCurrent = isoDate === selectedDate;

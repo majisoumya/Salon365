@@ -12,10 +12,11 @@ from app.core.deps import require_permission
 from app.core.errors import NotFoundError
 from app.db.base import generate_uuid
 from app.db.session import get_db
-from app.models.ai import AIActionLog, KnowledgeArticle
+from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
 from app.models.tenancy import Branch
 from app.schemas.ai import (
     AIActionLogResponse,
+    AIPendingActionResponse,
     AIReceptionistTurnRequest,
     AIReceptionistTurnResponse,
     KnowledgeArticleCreate,
@@ -49,8 +50,34 @@ async def run_ai_receptionist_turn(
         message_text=data.message_text,
         msg_type=data.msg_type,
         conversation_id=data.conversation_id,
+        idempotency_key=data.idempotency_key,
         send_whatsapp_reply=data.send_whatsapp_reply,
     )
+
+
+@ai_router.get(
+    "/ai/pending-actions",
+    response_model=List[AIPendingActionResponse],
+)
+async def list_ai_pending_actions(
+    branch_id: Optional[uuid.UUID] = Query(None),
+    conversation_id: Optional[uuid.UUID] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
+    limit: int = Query(50, ge=1, le=200),
+    user: UserSummary = Depends(require_permission("conversations.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists two-step AI confirmation records (bookings, reschedules, cancellations)."""
+    stmt = select(AIPendingAction).where(AIPendingAction.organization_id == user.organization_id)
+    if branch_id:
+        stmt = stmt.where(AIPendingAction.branch_id == branch_id)
+    if conversation_id:
+        stmt = stmt.where(AIPendingAction.conversation_id == conversation_id)
+    if status_filter:
+        stmt = stmt.where(AIPendingAction.status == status_filter)
+    stmt = stmt.order_by(desc(AIPendingAction.created_at)).limit(limit)
+    res = await db.execute(stmt)
+    return [AIPendingActionResponse.model_validate(row) for row in res.scalars().all()]
 
 
 @ai_router.get(

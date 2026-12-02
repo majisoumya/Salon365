@@ -281,6 +281,7 @@ async def simulate_whatsapp_webhook(
                 from_phone=from_e164,
                 message_text=data.body or "Hello",
                 msg_type=data.msg_type,
+                idempotency_key=f"wa_sim:{data.wa_message_id}" if data.wa_message_id else None,
                 send_whatsapp_reply=True,
                 whatsapp_provider=adapter,
             )

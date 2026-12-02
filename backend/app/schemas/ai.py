@@ -13,6 +13,7 @@ class AIReceptionistTurnRequest(BaseModel):
     from_phone: str = Field(..., min_length=7, max_length=30)
     message_text: str = Field(..., min_length=1, max_length=2000)
     msg_type: str = Field(default="text")
+    idempotency_key: Optional[str] = Field(None, max_length=150)
     send_whatsapp_reply: bool = Field(
         default=False,
         description="Whether to dispatch generated reply via WhatsAppService (sandbox/live)",
@@ -74,5 +75,24 @@ class KnowledgeArticleResponse(BaseModel):
     content: str
     keywords: List[str] = Field(default_factory=list)
     is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class AIPendingActionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    branch_id: uuid.UUID
+    conversation_id: uuid.UUID
+    customer_id: Optional[uuid.UUID] = None
+    action_type: str
+    status: str
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    result_snapshot: Optional[Dict[str, Any]] = None
+    created_at_turn: int
+    expires_at: datetime
+    consumed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime

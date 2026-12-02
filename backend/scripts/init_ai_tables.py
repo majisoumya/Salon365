@@ -11,7 +11,7 @@ if str(backend_dir) not in sys.path:
 
 from app.db.base import Base
 from app.db.session import get_engine
-from app.models import AIActionLog, KnowledgeArticle  # noqa: F401
+from app.models import AIActionLog, AIPendingAction, KnowledgeArticle  # noqa: F401
 
 
 TRIGGER_SQL = [
@@ -23,6 +23,14 @@ TRIGGER_SQL = [
     BEFORE UPDATE ON knowledge_articles
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
     """,
+    """
+    DROP TRIGGER IF EXISTS trg_ai_pending_updated_at ON ai_pending_actions;
+    """,
+    """
+    CREATE TRIGGER trg_ai_pending_updated_at
+    BEFORE UPDATE ON ai_pending_actions
+    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+    """,
 ]
 
 
@@ -31,7 +39,7 @@ async def init_tables() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(
             Base.metadata.create_all,
-            tables=[AIActionLog.__table__, KnowledgeArticle.__table__],
+            tables=[AIActionLog.__table__, AIPendingAction.__table__, KnowledgeArticle.__table__],
         )
         for stmt in TRIGGER_SQL:
             try:

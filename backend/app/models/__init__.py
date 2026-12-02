@@ -19,7 +19,7 @@ from app.models.payment import (
 )
 from app.models.wallet import CancellationRecord, Wallet, WalletTransaction
 from app.models.whatsapp import WhatsAppConversation, WhatsAppMessage
-from app.models.ai import AIActionLog, KnowledgeArticle
+from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
 
 __all__ = [
     "Base",
@@ -62,5 +62,6 @@ __all__ = [
     "WhatsAppConversation",
     "WhatsAppMessage",
     "AIActionLog",
+    "AIPendingAction",
     "KnowledgeArticle",
 ]

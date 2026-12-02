@@ -73,7 +73,11 @@ MONEY_FIELD_KEYS = {
     "balance",
     "wallet_balance",
     "available_balance",
+    "wallet_applied",
     "grand_total",
+    "old_grand_total",
+    "new_grand_total",
+    "price_difference",
     "balance_due",
     "subtotal",
     "discount_total",
@@ -81,6 +85,11 @@ MONEY_FIELD_KEYS = {
     "tax_total",
     "advance_required",
     "advance_value",
+    "credited_amount",
+    "refunded_amount",
+    "forfeited_amount",
+    "advance_paid_amount",
+    "total_committed_amount",
     "amount",
     "deposit",
     "fee",
@@ -90,6 +99,9 @@ TIME_FIELD_KEYS = {
     "local_start_time",
     "local_end_time",
     "local_start",
+    "local_end",
+    "old_local_start",
+    "new_local_start",
     "start_at",
     "end_at",
     "today_hours",
@@ -210,16 +222,24 @@ def verify_response_grounding(
     Post-generation anti-hallucination guardrail:
     1. Every currency value mentioned in reply must appear in grounded tool outputs.
     2. Every clock time mentioned in reply must appear in grounded tool outputs.
-    3. Read-only Step 19 must never emit fake booking/cancellation/payment confirmations.
+    3. Confirmation phrases are permitted ONLY if an authorized mutating tool (`create_booking`,
+       `reschedule_booking`, `cancel_booking`) actually succeeded (`ok=True`, `confirmed_action` set).
     """
     notes: List[str] = []
     if not reply_text or not reply_text.strip():
         return False, ["Empty assistant reply generated."]
 
-    for pat in FORBIDDEN_CONFIRMATION_PATTERNS:
-        if pat.search(reply_text):
-            notes.append("Blocked ungrounded booking/cancellation/payment confirmation claim.")
-            break
+    has_confirmed_mutation = any(
+        isinstance(o, dict)
+        and o.get("ok") is True
+        and o.get("confirmed_action") in ("create_booking", "reschedule_booking", "cancel_booking")
+        for o in tool_outputs
+    )
+    if not has_confirmed_mutation:
+        for pat in FORBIDDEN_CONFIRMATION_PATTERNS:
+            if pat.search(reply_text):
+                notes.append("Blocked ungrounded booking/cancellation/payment confirmation claim.")
+                break
 
     grounded_prices, grounded_times = collect_grounded_tokens(tool_outputs, prior_facts)
     mentioned_prices, mentioned_times = extract_currency_and_time_tokens(reply_text)
@@ -337,12 +357,24 @@ class ReceptionistService:
             except Exception:
                 tz = ZoneInfo("Asia/Kolkata")
             local_today = datetime.now(tz).strftime("%Y-%m-%d")
+            pending_conf = (state.get("conv_state") or {}).get("pending_confirmation")
+            pending_line = ""
+            if isinstance(pending_conf, dict) and pending_conf.get("confirmation_id"):
+                pending_line = (
+                    f"\n- Active Pending Confirmation: "
+                    f"confirmation_id={pending_conf.get('confirmation_id')}, "
+                    f"action={pending_conf.get('action_type')}, "
+                    f"appointment_id={pending_conf.get('appointment_id') or 'none'}"
+                )
+
             system_prompt = (
                 f"{system_prompt}\n\n"
                 f"## Runtime Turn Context (Server-Provided)\n"
                 f"- Local branch date today: {local_today}\n"
-                f"- Reminder: Booking creation, cancellation, rescheduling, and payment link generation "
-                f"are NOT enabled in this version. Use escalate_to_staff if customer insists on completing an action now."
+                f"- Write actions (`create_booking`, `reschedule_booking`, `cancel_booking`) require a prior "
+                f"`prepare_*` call and explicit confirmation from the customer in a subsequent turn.\n"
+                f"- Payment link generation is NOT enabled; use `escalate_to_staff` if needed."
+                f"{pending_line}"
             )
 
             llm_messages: List[Dict[str, Any]] = [
@@ -443,7 +475,7 @@ class ReceptionistService:
                         raw_args=tc.arguments,
                         llm_model=model_used,
                         prompt_version=PROMPT_VERSION,
-                        timeout_seconds=5.0,
+                        timeout_seconds=20.0,
                     )
                     tool_outputs.append({"tool": tc.name, **result})
 
@@ -573,6 +605,25 @@ class ReceptionistService:
             tools_used = state.get("tools_used") or []
             inferred_intent = tools_used[-1] if tools_used else (conv_state.get("last_intent") or "greeting")
 
+            pending_confirmation = conv_state.get("pending_confirmation")
+            prep_action_map = {
+                "prepare_booking": "create_booking",
+                "prepare_reschedule": "reschedule_booking",
+                "prepare_cancel": "cancel_booking",
+            }
+            for out in state.get("tool_outputs") or []:
+                if not isinstance(out, dict) or not out.get("ok"):
+                    continue
+                tname = out.get("tool")
+                if tname in prep_action_map and out.get("confirmation_id"):
+                    pending_confirmation = {
+                        "confirmation_id": out["confirmation_id"],
+                        "action_type": prep_action_map[tname],
+                        "appointment_id": out.get("appointment_id"),
+                    }
+                elif out.get("confirmed_action") in ("create_booking", "reschedule_booking", "cancel_booking"):
+                    pending_confirmation = None
+
             updated = {
                 **conv_state,
                 "prompt_version": PROMPT_VERSION,
@@ -580,6 +631,7 @@ class ReceptionistService:
                 "turn_count": int(conv_state.get("turn_count") or 0) + 1,
                 "recent_turns": prior_turns,
                 "last_tool_facts": last_tool_facts,
+                "pending_confirmation": pending_confirmation,
                 "escalated": bool(state.get("escalated")),
                 "escalation_reason": state.get("escalation_reason"),
                 "last_turn_at": now_iso,
@@ -616,6 +668,7 @@ class ReceptionistService:
         message_text: str,
         msg_type: str = "text",
         conversation_id: Optional[uuid.UUID] = None,
+        idempotency_key: Optional[str] = None,
         send_whatsapp_reply: bool = False,
         llm_provider: Optional[LLMProvider] = None,
         whatsapp_provider: Optional[WhatsAppProvider] = None,
@@ -695,7 +748,8 @@ class ReceptionistService:
                 updated_at=now_utc,
             )
             db.add(conv)
-            await db.flush()
+            await db.commit()
+            await db.refresh(conv)
         else:
             if customer and not conv.customer_id:
                 conv.customer_id = customer.id
@@ -714,6 +768,14 @@ class ReceptionistService:
         db_recent_count = int(count_res.scalar_one() or 0)
 
         existing_state = dict(conv.state or {})
+        if idempotency_key:
+            processed_turns = dict(existing_state.get("processed_turn_results") or {})
+            if idempotency_key in processed_turns:
+                cached = dict(processed_turns[idempotency_key])
+                cached["conversation_id"] = conv.id
+                cached["conversation_state"] = existing_state
+                return AIReceptionistTurnResponse.model_validate(cached)
+
         recent_ts = [
             ts for ts in (existing_state.get("recent_turn_timestamps") or [])
             if isinstance(ts, str) and ts >= one_min_ago.isoformat()
@@ -722,6 +784,7 @@ class ReceptionistService:
         effective_rate_count = max(db_recent_count, len(recent_ts))
 
         # 5. Execute LangGraph State Machine
+        next_turn_number = int(existing_state.get("turn_count") or 0) + 1
         llm = llm_provider or get_receptionist_llm_provider()
         scope = ToolExecutionScope(
             organization_id=organization_id,
@@ -729,6 +792,7 @@ class ReceptionistService:
             conversation_id=conv.id,
             customer_id=conv.customer_id,
             wa_phone=normalized_phone,
+            turn_count=next_turn_number,
         )
         graph = ReceptionistService._build_graph(
             db=db,
@@ -782,6 +846,33 @@ class ReceptionistService:
         if reply_text:
             conv.last_message_preview = reply_text[:250]
 
+        response_obj = AIReceptionistTurnResponse(
+            conversation_id=conv.id,
+            status=turn_status,
+            reply_text=reply_text,
+            escalated=escalated,
+            escalation_reason=escalation_reason,
+            tools_used=list(final_state.get("tools_used") or []),
+            guardrail_passed=bool(final_state.get("guardrail_passed", True)),
+            guardrail_notes=list(final_state.get("guardrail_notes") or []),
+            prompt_version=PROMPT_VERSION,
+            llm_model=str(final_state.get("llm_model") or llm.model_name),
+            conversation_state=conv.state or {},
+            outbound_wa_message_id=None,
+        )
+
+        if idempotency_key:
+            processed_map = dict(updated_state.get("processed_turn_results") or {})
+            snap = response_obj.model_dump(mode="json")
+            snap.pop("conversation_state", None)
+            processed_map[idempotency_key] = snap
+            # Keep last 15 idempotent turn snapshots bounded in JSONB
+            if len(processed_map) > 15:
+                keys_to_keep = list(processed_map.keys())[-15:]
+                processed_map = {k: processed_map[k] for k in keys_to_keep}
+            updated_state["processed_turn_results"] = processed_map
+            conv.state = updated_state
+
         await db.commit()
         await db.refresh(conv)
 
@@ -800,20 +891,9 @@ class ReceptionistService:
             )
             outbound_wa_id = wa_msg.wa_message_id
 
-        return AIReceptionistTurnResponse(
-            conversation_id=conv.id,
-            status=turn_status,
-            reply_text=reply_text,
-            escalated=escalated,
-            escalation_reason=escalation_reason,
-            tools_used=list(final_state.get("tools_used") or []),
-            guardrail_passed=bool(final_state.get("guardrail_passed", True)),
-            guardrail_notes=list(final_state.get("guardrail_notes") or []),
-            prompt_version=PROMPT_VERSION,
-            llm_model=str(final_state.get("llm_model") or llm.model_name),
-            conversation_state=conv.state or {},
-            outbound_wa_message_id=outbound_wa_id,
-        )
+        response_obj.conversation_state = conv.state or {}
+        response_obj.outbound_wa_message_id = outbound_wa_id
+        return response_obj
 
     @staticmethod
     async def set_conversation_status(

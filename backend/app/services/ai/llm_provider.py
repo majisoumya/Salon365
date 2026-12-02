@@ -16,8 +16,8 @@ from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "receptionist_v1.0.0"
-_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "receptionist_v1.md"
+PROMPT_VERSION = "receptionist_v2.0.0"
+_PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "receptionist_v2.md"
 
 
 def load_receptionist_system_prompt(salon_name: str, branch_name: str) -> str:
@@ -219,7 +219,55 @@ class FakeLLMProvider(LLMProvider):
         tool_msgs = [m for m in messages[last_user_idx + 1 :] if m.role == "tool"]
 
         if not tool_msgs:
-            # Escalation triggers: human request, complaint, allergy/medical, discount negotiation, write action
+            # Step 20 Pending Confirmation Detection (only if customer explicitly replies confirm/yes)
+            sys_content = "\n".join(m.content or "" for m in messages if m.role == "system")
+            pending_match = re.search(
+                r"Active Pending Confirmation:\s*confirmation_id=([0-9a-f-]+),\s*action=([a-z_]+),\s*appointment_id=([0-9a-f-]+|none)",
+                sys_content,
+                re.IGNORECASE,
+            )
+            is_confirm_reply = bool(
+                re.fullmatch(r"\s*(yes|confirm|ok|proceed|go ahead|yes please|do it)[.!]*\s*", lower)
+                or lower.startswith("yes confirm")
+                or lower.startswith("confirm ")
+            )
+            if pending_match and is_confirm_reply:
+                conf_id, action_kind, appt_id = pending_match.groups()
+                if action_kind == "create_booking":
+                    return LLMResponse(
+                        tool_calls=[
+                            LLMToolCall(
+                                id="call_exec_book_1",
+                                name="create_booking",
+                                arguments={"confirmation_id": conf_id},
+                            )
+                        ],
+                        model=self.model_name,
+                    )
+                if action_kind == "reschedule_booking" and appt_id != "none":
+                    return LLMResponse(
+                        tool_calls=[
+                            LLMToolCall(
+                                id="call_exec_resched_1",
+                                name="reschedule_booking",
+                                arguments={"appointment_id": appt_id, "confirmation_id": conf_id},
+                            )
+                        ],
+                        model=self.model_name,
+                    )
+                if action_kind == "cancel_booking" and appt_id != "none":
+                    return LLMResponse(
+                        tool_calls=[
+                            LLMToolCall(
+                                id="call_exec_cancel_1",
+                                name="cancel_booking",
+                                arguments={"appointment_id": appt_id, "confirmation_id": conf_id},
+                            )
+                        ],
+                        model=self.model_name,
+                    )
+
+            # Escalation triggers: human request, complaint, allergy/medical, discount negotiation, payment link
             if any(k in lower for k in ["human", "manager", "staff", "speak to someone", "agent", "person"]):
                 return LLMResponse(
                     tool_calls=[
@@ -435,6 +483,68 @@ class FakeLLMProvider(LLMProvider):
                     model=self.model_name,
                 )
             return LLMResponse(content=f"{arts[0]['title']}: {arts[0]['content']}", model=self.model_name)
+
+        if last_tool.name == "prepare_booking":
+            return LLMResponse(
+                content=(
+                    f"Booking Summary:\n"
+                    f"- Service: {tdata.get('service_name')} with {tdata.get('staff_name')}\n"
+                    f"- When: {tdata.get('local_start')}\n"
+                    f"- Total: ₹{tdata.get('grand_total')} (Wallet: ₹{tdata.get('wallet_applied', '0.00')}, Balance Due: ₹{tdata.get('balance_due')})\n"
+                    f"- Policy: {tdata.get('policy_note')}\n"
+                    "Reply 'Confirm' to lock in this appointment."
+                ),
+                model=self.model_name,
+            )
+
+        if last_tool.name == "create_booking":
+            return LLMResponse(
+                content=(
+                    f"Your booking is confirmed! Ref {tdata.get('booking_reference')} — "
+                    f"{tdata.get('service_name')} with {tdata.get('staff_name')} at {tdata.get('local_start')} "
+                    f"(Total: ₹{tdata.get('grand_total')}, Balance Due: ₹{tdata.get('balance_due')})."
+                ),
+                model=self.model_name,
+            )
+
+        if last_tool.name == "prepare_reschedule":
+            return LLMResponse(
+                content=(
+                    f"Reschedule Summary for {tdata.get('service_name')}:\n"
+                    f"- New Time: {tdata.get('new_local_start')} with {tdata.get('new_staff_name')}\n"
+                    f"- New Total: ₹{tdata.get('new_grand_total')} (Price difference: ₹{tdata.get('price_difference', '0.00')})\n"
+                    "Reply 'Confirm' to finalize the reschedule."
+                ),
+                model=self.model_name,
+            )
+
+        if last_tool.name == "reschedule_booking":
+            return LLMResponse(
+                content=(
+                    f"Your booking has been rescheduled to {tdata.get('local_start')} "
+                    f"with {tdata.get('staff_name')} (₹{tdata.get('grand_total')})."
+                ),
+                model=self.model_name,
+            )
+
+        if last_tool.name == "prepare_cancel":
+            return LLMResponse(
+                content=(
+                    f"Cancellation Preview for {tdata.get('service_name')} at {tdata.get('local_start')}:\n"
+                    f"- {tdata.get('explanation')}\n"
+                    "Reply 'Confirm' to proceed with cancellation."
+                ),
+                model=self.model_name,
+            )
+
+        if last_tool.name == "cancel_booking":
+            return LLMResponse(
+                content=(
+                    f"Your appointment has been cancelled ({tdata.get('outcome')}). "
+                    f"Wallet credited: ₹{tdata.get('credited_amount', '0.00')}."
+                ),
+                model=self.model_name,
+            )
 
         return LLMResponse(
             content="Let me connect you with our salon team to answer that accurately.",

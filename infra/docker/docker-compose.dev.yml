@@ -62,7 +62,22 @@ services:
       - "3000:3000"
     environment:
       - NODE_ENV=development
-      - NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1
+      - API_INTERNAL_URL=http://api:8000
+    depends_on:
+      - api
+
+  admin_web:
+    build:
+      context: ../../frontend-admin
+      dockerfile: Dockerfile
+    container_name: salon360_admin_web_dev
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=development
+      - API_INTERNAL_URL=http://api:8000
+      - NEXT_PUBLIC_CUSTOMER_SITE_URL=http://localhost:3000
     depends_on:
       - api
 

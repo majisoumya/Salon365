@@ -91,6 +91,52 @@ def generate_refresh_token() -> str:
     return secrets.token_urlsafe(48)
 
 
+def create_customer_access_token(
+    customer_id: str,
+    org_id: str,
+    phone_e164: str,
+    expires_delta: Optional[timedelta] = None,
+) -> str:
+    """Generates a customer-scoped JWT access token (`typ='customer'`), strictly isolated from staff tokens."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    expire = now + (expires_delta or timedelta(hours=24))
+    claims = {
+        "sub": str(customer_id),
+        "org": str(org_id),
+        "phone": phone_e164,
+        "typ": "customer",
+        "iat": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+        "jti": str(uuid.uuid4()),
+    }
+    return jwt.encode(claims, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_customer_access_token(token: str) -> Dict[str, Any]:
+    """Decodes and validates a customer-scoped JWT access token (`typ='customer'`)."""
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        if payload.get("typ") != "customer":
+            raise AppException(
+                code="INVALID_TOKEN",
+                message="Token is not valid for customer authentication.",
+                status_code=401,
+            )
+        return payload
+    except JWTError:
+        raise AppException(
+            code="INVALID_TOKEN",
+            message="Customer session is invalid or expired.",
+            status_code=401,
+        )
+
+
 def hash_token(token: str) -> str:
     """Produces SHA-256 hash of a raw token for tamper-proof database storage."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()

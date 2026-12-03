@@ -22,6 +22,7 @@ from app.api.v1.staff import (
     public_staff_router,
 )
 from app.api.v1.customers import router as customers_router
+from app.api.v1.customer_portal import router as customer_portal_router
 from app.api.v1.availability import router as availability_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.public_booking import router as public_booking_router
@@ -57,6 +58,7 @@ api_v1_router.include_router(branch_staff_router)
 api_v1_router.include_router(staff_router)
 api_v1_router.include_router(public_staff_router)
 api_v1_router.include_router(customers_router)
+api_v1_router.include_router(customer_portal_router)
 api_v1_router.include_router(availability_router)
 api_v1_router.include_router(appointments_router)
 api_v1_router.include_router(public_booking_router)

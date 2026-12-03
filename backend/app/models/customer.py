@@ -58,6 +58,8 @@ class Customer(Base, TimestampMixin, SoftDeleteMixin):
         ForeignKey("staff.id", ondelete="SET NULL"),
         nullable=True,
     )
+    password_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    profile_image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     first_visit_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_visit_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 

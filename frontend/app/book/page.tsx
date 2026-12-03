@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import {
   Calendar,
   Clock,
@@ -25,7 +26,10 @@ import {
   Check,
   Copy,
   Info,
+  Tag,
+  Wallet,
 } from "lucide-react";
+import { CustomerCoupon, useCustomerAuth } from "@/lib/customer-auth-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -126,15 +130,20 @@ interface BookingConfirmation {
   grand_total?: string;
   advance_required: string;
   advance_paid: string;
+  wallet_applied?: string;
   balance_due: string;
   deposit_policy_note: string;
   calendar_ics: string;
   payment_url?: string | null;
 }
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
 export default function CustomerBookingPage() {
+  const { customer, openAuthModal, refreshProfile, getAuthHeaders } = useCustomerAuth();
+  const routeParams = useParams<{ branchSlug?: string }>();
+  const initialBranchSlug =
+    typeof routeParams?.branchSlug === "string" ? routeParams.branchSlug : undefined;
   // Step State: 1 = Services, 2 = Stylist & Slot, 3 = Client Details, 4 = Review, 5 = Confirmed
   const [currentStep, setCurrentStep] = useState<number>(1);
 
@@ -216,6 +225,51 @@ export default function CustomerBookingPage() {
   // Loading States
   const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(true);
 
+  const [preselectedServiceId, setPreselectedServiceId] = useState<string | null>(null);
+  const [customerCoupons, setCustomerCoupons] = useState<CustomerCoupon[]>([]);
+
+  // Auto-populate client contact form when guest is signed in
+  useEffect(() => {
+    if (!customer) return;
+    setClientForm((prev) => ({
+      ...prev,
+      fullName: prev.fullName || customer.full_name || "",
+      phone: prev.phone || customer.phone_e164 || "",
+      email: prev.email || customer.email || "",
+      isSensitive: prev.isSensitive || Boolean(customer.is_sensitive),
+      allergies: prev.allergies || customer.allergies_sensitivities || "",
+      whatsappConsent: customer.whatsapp_opt_in,
+      marketingConsent: customer.marketing_opt_in,
+    }));
+  }, [customer]);
+
+  // Load customer's active coupon codes when signed in
+  useEffect(() => {
+    if (!customer) {
+      setCustomerCoupons([]);
+      return;
+    }
+    let active = true;
+    async function fetchCoupons() {
+      try {
+        const branchQ = selectedBranchId ? `?branch_id=${encodeURIComponent(selectedBranchId)}` : "";
+        const res = await fetch(`${API_BASE_URL}/public/customer/coupons${branchQ}`, {
+          headers: getAuthHeaders(),
+          credentials: "include",
+        });
+        if (res.ok && active) {
+          setCustomerCoupons(await res.json());
+        }
+      } catch {
+        // Ignore silent coupon load failure
+      }
+    }
+    fetchCoupons();
+    return () => {
+      active = false;
+    };
+  }, [customer, selectedBranchId, getAuthHeaders]);
+
   // --------------------------------------------------------------------------
   // 1. INITIAL LOAD: Branches & Catalog
   // --------------------------------------------------------------------------
@@ -223,13 +277,36 @@ export default function CustomerBookingPage() {
     async function loadInitialData() {
       setIsLoadingInitial(true);
       try {
+        const searchParams =
+          typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+        const requestedBranchId = searchParams?.get("branchId") || null;
+        const requestedServiceId = searchParams?.get("serviceId") || null;
+        const requestedPromo = searchParams?.get("promo") || null;
+        if (requestedServiceId) {
+          setPreselectedServiceId(requestedServiceId);
+        }
+        if (requestedPromo) {
+          const cleanPromo = requestedPromo.trim().toUpperCase();
+          setPromoCodeInput(cleanPromo);
+          setAppliedPromoCode(cleanPromo);
+        }
+
         // Fetch active branches
         const resBranches = await fetch(`${API_BASE_URL}/public/branches`);
         if (resBranches.ok) {
           const branchData: BranchOption[] = await resBranches.json();
           setBranches(branchData);
           if (branchData.length > 0) {
-            setSelectedBranchId(branchData[0].id);
+            const matchedBranch =
+              (requestedBranchId && branchData.find((b) => b.id === requestedBranchId)) ||
+              (initialBranchSlug &&
+                branchData.find(
+                  (b) =>
+                    b.public_slug?.toLowerCase() === initialBranchSlug.toLowerCase() ||
+                    b.code?.toLowerCase() === initialBranchSlug.toLowerCase()
+                )) ||
+              branchData[0];
+            setSelectedBranchId(matchedBranch.id);
           }
         }
 
@@ -281,6 +358,13 @@ export default function CustomerBookingPage() {
           }
           setCategories(parsedCategories);
           setServices(allServices);
+          if (preselectedServiceId) {
+            const matchedSvc = allServices.find((s) => s.id === preselectedServiceId);
+            if (matchedSvc) {
+              setSelectedService(matchedSvc);
+              setPreselectedServiceId(null);
+            }
+          }
         }
 
         // Load bookable staff for this branch
@@ -294,7 +378,7 @@ export default function CustomerBookingPage() {
       }
     }
     loadBranchCatalog();
-  }, [selectedBranchId]);
+  }, [selectedBranchId, preselectedServiceId]);
 
   // --------------------------------------------------------------------------
   // 2. AVAILABILITY ENGINE QUERY
@@ -478,11 +562,12 @@ export default function CustomerBookingPage() {
 
     setIsLoadingQuote(true);
     try {
-      let resolvedCustomerId: string | undefined;
-      if (clientForm.phone.trim().length >= 7) {
+      let resolvedCustomerId: string | undefined = customer?.id;
+      const phoneForWallet = (clientForm.phone.trim() || customer?.phone_e164 || "").trim();
+      if (phoneForWallet.length >= 7) {
         const walRes = await fetch(
           `${API_BASE_URL}/wallets/public/eligibility?branch_id=${selectedBranchId}&phone=${encodeURIComponent(
-            clientForm.phone.trim()
+            phoneForWallet
           )}`
         );
         if (walRes.ok) {
@@ -490,6 +575,12 @@ export default function CustomerBookingPage() {
           setWalletEligibility(walData);
           if (walData.customer_id) resolvedCustomerId = walData.customer_id;
         }
+      } else if (customer) {
+        setWalletEligibility({
+          customer_id: customer.id,
+          available_balance: customer.wallet_balance || "0.00",
+          wallet_auto_apply: true,
+        });
       }
 
       const polRes = await fetch(`${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranchId}`);
@@ -528,7 +619,7 @@ export default function CustomerBookingPage() {
     } finally {
       setIsLoadingQuote(false);
     }
-  }, [selectedBranchId, selectedService, selectedSlot, clientForm.phone, useWalletCredit, appliedPromoCode]);
+  }, [selectedBranchId, selectedService, selectedSlot, clientForm.phone, customer, useWalletCredit, appliedPromoCode]);
 
   const handleValidateReferral = async () => {
     if (!selectedBranchId || !referralCode.trim()) return;
@@ -625,6 +716,9 @@ export default function CustomerBookingPage() {
         setActiveHoldId(null);
         setHoldExpiresAt(null);
         setHoldSecondsRemaining(0);
+        if (customer) {
+          refreshProfile();
+        }
         setCurrentStep(5); // Go to confirmed screen
       } else if (res.status === 409) {
         // GiST Exclusion Conflict (Stale Slot)
@@ -720,31 +814,64 @@ export default function CustomerBookingPage() {
             </div>
           </Link>
 
-          {/* Branch Selector Pill if multiple branches exist */}
-          {branches.length > 1 && currentStep < 5 && (
-            <div className="flex items-center gap-1.5 bg-muted/60 px-2.5 py-1 rounded-full border border-border text-xs">
-              <Building2 className="w-3.5 h-3.5 text-muted-foreground" />
-              <select
-                value={selectedBranchId}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-foreground outline-none cursor-pointer"
-              >
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className="flex items-center gap-2.5">
+            {/* Branch Selector Pill if multiple branches exist */}
+            {branches.length > 1 && currentStep < 5 && (
+              <div className="hidden sm:flex items-center gap-1.5 bg-muted/60 px-2.5 py-1 rounded-full border border-border text-xs">
+                <Building2 className="w-3.5 h-3.5 text-muted-foreground" />
+                <select
+                  value={selectedBranchId}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  className="bg-transparent text-xs font-semibold text-foreground outline-none cursor-pointer"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-          {/* Active Hold Countdown Badge */}
-          {holdSecondsRemaining > 0 && currentStep >= 2 && currentStep < 5 && (
-            <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 px-2.5 py-1 rounded-full text-xs font-bold animate-pulse">
-              <Clock className="w-3.5 h-3.5 text-amber-500" />
-              <span>Slot held for {formatCountdown(holdSecondsRemaining)}</span>
-            </div>
-          )}
+            {/* Active Hold Countdown Badge */}
+            {holdSecondsRemaining > 0 && currentStep >= 2 && currentStep < 5 && (
+              <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 px-2.5 py-1 rounded-full text-xs font-bold animate-pulse">
+                <Clock className="w-3.5 h-3.5 text-amber-500" />
+                <span>Slot held for {formatCountdown(holdSecondsRemaining)}</span>
+              </div>
+            )}
+
+            {/* Customer Profile & Wallet Quick Button */}
+            {customer ? (
+              <Link
+                href="/account"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-border bg-background hover:bg-muted/70 text-xs font-semibold transition-colors"
+              >
+                {customer.profile_image_url ? (
+                  <img
+                    src={customer.profile_image_url}
+                    alt={customer.full_name}
+                    className="w-5 h-5 rounded-full object-cover"
+                  />
+                ) : (
+                  <Wallet className="w-3.5 h-3.5 text-emerald-600" />
+                )}
+                <span className="hidden md:inline max-w-[90px] truncate">{customer.full_name}</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                  ₹{Number(customer.wallet_balance || 0).toLocaleString("en-IN")}
+                </span>
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openAuthModal("login")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border bg-background hover:bg-muted/70 text-xs font-semibold transition-colors"
+              >
+                <User className="w-3.5 h-3.5 text-primary" />
+                <span>Sign In</span>
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1423,13 +1550,53 @@ export default function CustomerBookingPage() {
                 </div>
 
                 {/* Promo Code Input */}
-                <div className="space-y-1.5 pb-2 border-b border-border/60">
-                  <label className="text-[11px] font-bold text-foreground block">
-                    Have a Promo Code?
-                  </label>
+                <div className="space-y-2 pb-2 border-b border-border/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-foreground block">
+                      Coupon / Promo Code
+                    </label>
+                    {!customer && (
+                      <button
+                        type="button"
+                        onClick={() => openAuthModal("login")}
+                        className="text-[11px] font-semibold text-primary hover:underline"
+                      >
+                        Sign in for wallet &amp; saved coupons
+                      </button>
+                    )}
+                  </div>
+                  {customerCoupons.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {customerCoupons.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setPromoCodeInput(c.code);
+                            setAppliedPromoCode(c.code);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                            appliedPromoCode === c.code
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-accent/60 text-accent-foreground border-primary/20 hover:bg-accent"
+                          }`}
+                        >
+                          <Tag className="w-3 h-3" />
+                          <span>{c.code}</span>
+                          <span className="font-normal">
+                            (
+                            {c.adjustment_type === "percent"
+                              ? `${c.adjustment_value}%`
+                              : `₹${c.adjustment_value}`}
+                            )
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex gap-2">
                     <Input
-                      placeholder="Enter promo code"
+                      placeholder="Enter coupon / promo code"
                       value={promoCodeInput}
                       onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
                       className="text-xs uppercase h-8"
@@ -1512,27 +1679,36 @@ export default function CustomerBookingPage() {
                         </div>
                       )}
 
-                      {/* Customer Wallet Credit Toggle */}
+                      {/* Customer Wallet Credit Deduction Checkbox */}
                       {walletEligibility && parseFloat(walletEligibility.available_balance) > 0 && (
                         <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-1">
                           <label className="flex items-center justify-between cursor-pointer font-semibold text-emerald-700 dark:text-emerald-400">
-                            <span className="flex items-center gap-1.5">
+                            <span className="flex items-center gap-2">
                               <input
                                 type="checkbox"
                                 checked={useWalletCredit}
                                 onChange={(e) => setUseWalletCredit(e.target.checked)}
                               />
-                              Apply Wallet Credit (Available: ₹{walletEligibility.available_balance})
+                              Deduct Wallet Balance (Available: ₹{walletEligibility.available_balance})
                             </span>
-                            <span className="font-mono">-₹{quote?.wallet_applied || "0.00"}</span>
+                            <span className="font-mono">
+                              {useWalletCredit ? `-₹${quote?.wallet_applied || "0.00"}` : "₹0.00"}
+                            </span>
                           </label>
+                        </div>
+                      )}
+
+                      {parseFloat(quote?.wallet_applied || "0") > 0 && (
+                        <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400 font-semibold">
+                          <span>Wallet Credit Deducted:</span>
+                          <span className="font-mono">-₹{quote?.wallet_applied}</span>
                         </div>
                       )}
 
                       {/* Advance Deposit Required */}
                       {parseFloat(quote?.advance_required || "0") > 0 ? (
                         <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 font-semibold">
-                          <span>Advance Payable Now:</span>
+                          <span>Advance Payable Now (After Wallet):</span>
                           <span>₹{quote?.payable_now ?? quote?.advance_required}</span>
                         </div>
                       ) : null}
@@ -1546,8 +1722,19 @@ export default function CustomerBookingPage() {
                       ) : null}
 
                       <div className="flex items-center justify-between text-sm font-black text-foreground pt-2 border-t border-border">
-                        <span>Total Net Amount:</span>
-                        <span className="font-mono">₹{quote?.grand_total || selectedService.base_price}</span>
+                        <span>
+                          {parseFloat(quote?.wallet_applied || "0") > 0
+                            ? "Total Payable (After Wallet Deduction):"
+                            : "Total Net Amount:"}
+                        </span>
+                        <span className="font-mono">
+                          ₹
+                          {Math.max(
+                            0,
+                            parseFloat(quote?.grand_total || selectedService.base_price) -
+                              parseFloat(quote?.wallet_applied || "0")
+                          ).toFixed(2)}
+                        </span>
                       </div>
 
                       {cancellationPolicySummary && (
@@ -1681,12 +1868,24 @@ export default function CustomerBookingPage() {
                       <span className="font-mono">+₹{confirmation.surge_total}</span>
                     </div>
                   )}
+                  {parseFloat(confirmation.wallet_applied || "0") > 0 && (
+                    <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 font-semibold">
+                      <span>Wallet Credit Deducted:</span>
+                      <span className="font-mono">-₹{confirmation.wallet_applied}</span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between font-bold text-foreground pt-1 border-t border-border/60">
                     <span>Total Amount:</span>
                     <span className="font-mono">
                       ₹{confirmation.grand_total || confirmation.subtotal}
                     </span>
                   </div>
+                  {parseFloat(confirmation.wallet_applied || "0") > 0 && (
+                    <div className="flex items-center justify-between font-semibold text-foreground">
+                      <span>Remaining Balance Due at Salon:</span>
+                      <span className="font-mono">₹{confirmation.balance_due}</span>
+                    </div>
+                  )}
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
                     {confirmation.deposit_policy_note}
                   </p>
@@ -1716,8 +1915,15 @@ export default function CustomerBookingPage() {
               </div>
             )}
 
-            {/* Action Buttons: Add to Calendar & WhatsApp */}
+            {/* Action Buttons: Track Booking, Add to Calendar & WhatsApp */}
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <Link
+                href="/account"
+                className="w-full sm:w-auto inline-flex items-center justify-center px-4 py-2 rounded-xl bg-primary text-primary-foreground font-semibold text-xs gap-1.5 shadow-subtle hover:opacity-95 transition-all"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" /> Track Booking &amp; History
+              </Link>
+
               <Button
                 variant="outline"
                 size="sm"

@@ -3,13 +3,15 @@
 import uuid
 from typing import Callable, List, Optional, Set, Tuple
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppException
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, decode_customer_access_token
 from app.db.session import get_db
+from app.models.customer import Customer
 from app.services.auth_service import AuthService
 from app.schemas.auth import UserSummary
 
@@ -217,3 +219,54 @@ def require_role(role_name: str) -> Callable:
         return current_user
 
     return role_checker
+
+
+async def get_current_customer(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    salon360_customer_token: Optional[str] = Cookie(None),
+    db: AsyncSession = Depends(get_db),
+) -> Customer:
+    """Resolves the authenticated Customer from Bearer JWT or customer cookie (`typ='customer'`)."""
+    raw_token = (credentials.credentials if credentials else None) or salon360_customer_token
+    if not raw_token:
+        raise AppException(
+            code="CUSTOMER_UNAUTHORIZED",
+            message="Please sign in to your customer account to continue.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    payload = decode_customer_access_token(raw_token)
+    cust_id_str = payload.get("sub")
+    org_id_str = payload.get("org")
+    if not cust_id_str or not org_id_str:
+        raise AppException(
+            code="INVALID_TOKEN",
+            message="Customer token payload is malformed.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    try:
+        cust_uuid = uuid.UUID(cust_id_str)
+        org_uuid = uuid.UUID(org_id_str)
+    except ValueError:
+        raise AppException(
+            code="INVALID_TOKEN",
+            message="Invalid customer identifier in token.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    res = await db.execute(
+        select(Customer).where(
+            Customer.id == cust_uuid,
+            Customer.organization_id == org_uuid,
+            Customer.deleted_at.is_(None),
+        )
+    )
+    customer = res.scalar_one_or_none()
+    if not customer:
+        raise AppException(
+            code="CUSTOMER_NOT_FOUND",
+            message="Customer account not found or deactivated.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+    return customer

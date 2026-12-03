@@ -46,11 +46,41 @@ function getApiBaseUrl(): string {
 interface RefreshResult {
   access_token: string;
   user: UserSummary;
+  expires_at: number;
+}
+
+const SESSION_EXPIRY_STORAGE_KEY = "salon360_session_expires_at";
+const SESSION_EXPIRED_NOTICE_KEY = "salon360_session_expired";
+
+function resolveExpiresAtMs(accessToken: string, expiresInSec?: number): number {
+  const ttlSec = Number(expiresInSec) > 0 ? Number(expiresInSec) : 900;
+  let expiresAt = Date.now() + ttlSec * 1000;
+  try {
+    const parts = accessToken.split(".");
+    if (parts.length === 3) {
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+      if (typeof payload?.exp === "number" && payload.exp > 0) {
+        expiresAt = Math.min(expiresAt, payload.exp * 1000);
+      }
+    }
+  } catch {
+    // Fallback to expires_in TTL when JWT parsing fails
+  }
+  return expiresAt;
+}
+
+function persistSessionExpiry(expiresAt: number | null) {
+  if (typeof window === "undefined") return;
+  if (expiresAt === null) {
+    sessionStorage.removeItem(SESSION_EXPIRY_STORAGE_KEY);
+  } else {
+    sessionStorage.setItem(SESSION_EXPIRY_STORAGE_KEY, String(expiresAt));
+  }
 }
 
 // Preserves authenticated session across Next.js route-group transitions ((auth) -> (dashboard))
 // and deduplicates concurrent React StrictMode /auth/refresh calls against single-use rotation.
-let cachedAuthSession: { token: string; user: UserSummary } | null = null;
+let cachedAuthSession: { token: string; user: UserSummary; expiresAt: number } | null = null;
 let inFlightRefreshPromise: Promise<RefreshResult | null> | null = null;
 
 async function performDeduplicatedRefresh(): Promise<RefreshResult | null> {
@@ -67,11 +97,14 @@ async function performDeduplicatedRefresh(): Promise<RefreshResult | null> {
       });
       if (!res.ok) {
         cachedAuthSession = null;
+        persistSessionExpiry(null);
         return null;
       }
       const data = await res.json();
-      cachedAuthSession = { token: data.access_token, user: data.user };
-      return { access_token: data.access_token, user: data.user };
+      const expiresAt = resolveExpiresAtMs(data.access_token, data.expires_in);
+      cachedAuthSession = { token: data.access_token, user: data.user, expiresAt };
+      persistSessionExpiry(expiresAt);
+      return { access_token: data.access_token, user: data.user, expires_at: expiresAt };
     } catch {
       return null;
     } finally {
@@ -85,16 +118,58 @@ async function performDeduplicatedRefresh(): Promise<RefreshResult | null> {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserSummary | null>(() => cachedAuthSession?.user ?? null);
   const [token, setToken] = useState<string | null>(() => cachedAuthSession?.token ?? null);
+  const [expiresAt, setExpiresAt] = useState<number | null>(() => cachedAuthSession?.expiresAt ?? null);
   const [isLoading, setIsLoading] = useState<boolean>(() => cachedAuthSession === null);
   const router = useRouter();
+  const expiringRef = React.useRef(false);
 
-  // Restore session once on cold load via /auth/refresh cookie (deduplicated under StrictMode)
+  const expireSession = useCallback(async () => {
+    if (expiringRef.current) return;
+    expiringRef.current = true;
+    cachedAuthSession = null;
+    inFlightRefreshPromise = null;
+    persistSessionExpiry(null);
+    if (typeof window !== "undefined") {
+      sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, "1");
+    }
+    setUser(null);
+    setToken(null);
+    setExpiresAt(null);
+    router.replace("/login?expired=1");
+    try {
+      await fetch(`${getApiBaseUrl()}/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+      });
+    } catch {
+      // Ignore network errors when clearing expired session
+    } finally {
+      expiringRef.current = false;
+    }
+  }, [router]);
+
+  // Restore session once on cold load via /auth/refresh cookie (respecting prior expiry)
   useEffect(() => {
     if (cachedAuthSession) {
+      if (Date.now() >= cachedAuthSession.expiresAt) {
+        expireSession();
+        setIsLoading(false);
+        return;
+      }
       setToken(cachedAuthSession.token);
       setUser(cachedAuthSession.user);
+      setExpiresAt(cachedAuthSession.expiresAt);
       setIsLoading(false);
       return;
+    }
+
+    if (typeof window !== "undefined") {
+      const storedExpRaw = sessionStorage.getItem(SESSION_EXPIRY_STORAGE_KEY);
+      if (storedExpRaw && Date.now() >= Number(storedExpRaw)) {
+        expireSession();
+        setIsLoading(false);
+        return;
+      }
     }
 
     let cancelled = false;
@@ -104,9 +179,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (result) {
         setToken(result.access_token);
         setUser(result.user);
+        setExpiresAt(result.expires_at);
       } else {
         setUser(null);
         setToken(null);
+        setExpiresAt(null);
       }
       setIsLoading(false);
     }
@@ -115,7 +192,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [expireSession]);
+
+  // Automatically expire active session once its configured TTL elapses (including on tab resume)
+  useEffect(() => {
+    if (!token || !expiresAt) return;
+
+    const remainingMs = expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      expireSession();
+      return;
+    }
+
+    const timerId = window.setTimeout(() => {
+      expireSession();
+    }, remainingMs);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible" && Date.now() >= expiresAt) {
+        expireSession();
+      }
+    };
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
+    return () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [token, expiresAt, expireSession]);
+
+  // Intercept any 401 Unauthorized API response across the owner portal and require re-login
+  useEffect(() => {
+    if (typeof window === "undefined" || !token) return;
+    const origFetch = window.fetch.bind(window);
+    const apiBase = getApiBaseUrl();
+
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const response = await origFetch(input, init);
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (
+        response.status === 401 &&
+        url.startsWith(apiBase) &&
+        !url.includes("/auth/login") &&
+        !url.includes("/auth/refresh") &&
+        !url.includes("/auth/logout")
+      ) {
+        expireSession();
+      }
+      return response;
+    };
+
+    return () => {
+      window.fetch = origFetch;
+    };
+  }, [token, expireSession]);
 
   const login = async (email: string, password: string) => {
     setIsLoading(true);
@@ -138,9 +270,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error(errorMsg);
       }
 
-      cachedAuthSession = { token: data.access_token, user: data.user };
+      const nextExpiresAt = resolveExpiresAtMs(data.access_token, data.expires_in);
+      cachedAuthSession = { token: data.access_token, user: data.user, expiresAt: nextExpiresAt };
+      persistSessionExpiry(nextExpiresAt);
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem(SESSION_EXPIRED_NOTICE_KEY);
+      }
       setToken(data.access_token);
       setUser(data.user);
+      setExpiresAt(nextExpiresAt);
       router.push("/dashboard");
     } finally {
       setIsLoading(false);
@@ -151,6 +289,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(true);
     cachedAuthSession = null;
     inFlightRefreshPromise = null;
+    persistSessionExpiry(null);
     try {
       await fetch(`${getApiBaseUrl()}/auth/logout`, {
         method: "POST",
@@ -161,6 +300,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setUser(null);
       setToken(null);
+      setExpiresAt(null);
       setIsLoading(false);
       router.push("/login");
     }
@@ -171,10 +311,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (result) {
       setToken(result.access_token);
       setUser(result.user);
+      setExpiresAt(result.expires_at);
     } else {
       cachedAuthSession = null;
+      persistSessionExpiry(null);
       setUser(null);
       setToken(null);
+      setExpiresAt(null);
     }
   };
 

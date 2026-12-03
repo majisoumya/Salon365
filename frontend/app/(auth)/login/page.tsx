@@ -1,16 +1,28 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth-context";
-import { Lock, Mail, AlertCircle, ArrowLeft, Loader2, Sparkles } from "lucide-react";
+import { Lock, Mail, AlertCircle, ArrowLeft, Loader2, Sparkles, Clock } from "lucide-react";
 
 export default function LoginPage() {
   const { login, isLoading } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const flagged = sessionStorage.getItem("salon360_session_expired") === "1";
+      if (params.get("expired") === "1" || flagged) {
+        setSessionExpired(true);
+        sessionStorage.removeItem("salon360_session_expired");
+      }
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,6 +60,15 @@ export default function LoginPage() {
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-card py-8 px-6 shadow-sm border border-border sm:rounded-2xl sm:px-10">
+          {sessionExpired && !error && (
+            <div className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start space-x-3">
+              <Clock className="w-5 h-5 flex-shrink-0 mt-0.5 text-amber-700" />
+              <div className="leading-snug">
+                Your session has expired for security. Please log in again with your work email and password.
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="mb-6 p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-start space-x-3">
               <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />

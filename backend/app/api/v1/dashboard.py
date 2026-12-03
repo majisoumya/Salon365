@@ -83,23 +83,23 @@ MODULE_ROADMAP = [
     ModuleStatusItem(
         name="Inventory Management",
         path="/inventory",
-        status="scheduled",
-        step="Step 19",
-        description="Professional salon products, retail items, consumption tracking, and low-stock alerts.",
+        status="live",
+        step="Step 25",
+        description="Branch-scoped stock ledger, manual adjustments, low-stock alerts, and service consumption rules.",
     ),
     ModuleStatusItem(
         name="Marketing & WhatsApp Automation",
         path="/marketing",
-        status="scheduled",
-        step="Step 17",
-        description="Automated WhatsApp appointment reminders, re-booking prompts, and customer segments.",
+        status="live",
+        step="Step 21-23",
+        description="Automated WhatsApp appointment reminders, retention rules, customer segments, and approved campaigns.",
     ),
     ModuleStatusItem(
         name="Financial & Staff Performance Reports",
         path="/reports",
-        status="scheduled",
-        step="Step 20",
-        description="Revenue analytics, payment reconciliation, staff utilisation, and audit logs.",
+        status="live",
+        step="Step 26-27",
+        description="Booked vs recognized revenue, cash collections, wallet liability, cancellations, staff utilisation, and audited CSV exports.",
     ),
 ]
 

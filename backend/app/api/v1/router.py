@@ -35,6 +35,7 @@ from app.api.v1.inventory import inventory_router
 from app.api.v1.loyalty import loyalty_router
 from app.api.v1.marketing import marketing_router
 from app.api.v1.notifications import notifications_router
+from app.api.v1.reports import reports_router
 from app.api.v1.whatsapp import webhook_router as whatsapp_webhook_router, whatsapp_router
 
 api_v1_router = APIRouter(prefix="/v1")
@@ -70,4 +71,5 @@ api_v1_router.include_router(marketing_router)
 api_v1_router.include_router(loyalty_router)
 api_v1_router.include_router(inventory_router)
 api_v1_router.include_router(commissions_router)
+api_v1_router.include_router(reports_router)
 api_v1_router.include_router(ai_router)

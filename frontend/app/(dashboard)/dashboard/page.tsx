@@ -1,13 +1,14 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/lib/branch-context";
 import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ErrorPanel } from "@/components/ui/error-panel";
 import { StatCard } from "@/components/ui/stat-card";
 import { SkeletonCard } from "@/components/ui/skeleton";
 import {
@@ -16,16 +17,14 @@ import {
   ShieldCheck,
   Clock,
   ArrowRight,
-  CheckCircle2,
   Calendar,
   CreditCard,
-  Scissors,
-  Package,
-  Megaphone,
   BarChart3,
   MapPin,
-  Sparkles,
   Lock,
+  CheckCircle2,
+  Wallet,
+  AlertTriangle,
 } from "lucide-react";
 
 interface DashboardSummaryData {
@@ -41,6 +40,9 @@ interface DashboardSummaryData {
   active_staff_count: number;
   scheduled_closures_count: number;
   audit_events_count: number;
+  active_services_count?: number;
+  categories_count?: number;
+  total_customers_count?: number;
   modules: {
     name: string;
     path: string;
@@ -50,40 +52,122 @@ interface DashboardSummaryData {
   }[];
 }
 
+interface OverviewSnapshot {
+  boundary: {
+    from_date: string;
+    to_date: string;
+    timezone: string;
+    branch_scope_label: string;
+  };
+  revenue: {
+    active_booked_revenue: string | number;
+    recognized_revenue: string | number;
+    gross_collected_payments: string | number;
+    refunds_processed: string | number;
+    net_cash_collections: string | number;
+    wallet_applied_completed: string | number;
+    completed_unpaid_balance_due: string | number;
+    upcoming_balance_due: string | number;
+    advance_collected: string | number;
+  };
+  appointments: {
+    total_valid_bookings: number;
+    confirmed_count: number;
+    checked_in_count: number;
+    in_service_count: number;
+    completed_count: number;
+    cancelled_count: number;
+    no_show_count: number;
+    pending_payment_count: number;
+    completion_rate_pct: number;
+  };
+}
+
+interface WalletLiabilitySnapshot {
+  total_outstanding_liability: string | number;
+  funded_wallets_count: number;
+  expiring_30d_amount: string | number;
+}
+
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
 
+function fmtInr(v: string | number | null | undefined): string {
+  const num = Number(v ?? 0);
+  if (Number.isNaN(num)) return "₹0.00";
+  return `₹${num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function localDateISO(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
+}
+
 export default function DashboardOverviewPage() {
-  const { user, token, isOwner } = useAuth();
+  const { user, token, hasPermission } = useAuth();
   const { activeBranch } = useBranch();
   const [summary, setSummary] = useState<DashboardSummaryData | null>(null);
+  const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
+  const [walletSnap, setWalletSnap] = useState<WalletLiabilitySnapshot | null>(null);
+  const [windowMode, setWindowMode] = useState<"today" | "30d">("30d");
   const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const canViewReports = hasPermission("reports.view", activeBranch?.id);
+  const canViewFinance = hasPermission("reports.finance", activeBranch?.id);
+
+  const fetchDashboard = useCallback(async () => {
+    if (!token) return;
+    setIsLoading(true);
+    setErrorMsg(null);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      ...(activeBranch?.id ? { "X-Branch-ID": activeBranch.id } : {}),
+    };
+
+    try {
+      const branchParam = activeBranch?.id ? `?branch_id=${activeBranch.id}` : "";
+      const summaryPromise = fetch(`${API_BASE_URL}/dashboard/summary${branchParam}`, { headers });
+
+      const now = new Date();
+      const toStr = localDateISO(now);
+      const fromDate = new Date(now);
+      if (windowMode === "30d") {
+        fromDate.setDate(fromDate.getDate() - 29);
+      }
+      const fromStr = localDateISO(fromDate);
+      const repParams = new URLSearchParams({ from_date: fromStr, to_date: toStr });
+      if (activeBranch?.id) repParams.set("branch_id", activeBranch.id);
+
+      const overviewPromise = canViewReports
+        ? fetch(`${API_BASE_URL}/reports/overview?${repParams.toString()}`, { headers })
+        : Promise.resolve(null);
+      const walletPromise = canViewFinance
+        ? fetch(`${API_BASE_URL}/reports/wallet-liability?${repParams.toString()}`, { headers })
+        : Promise.resolve(null);
+
+      const [sumRes, ovRes, walRes] = await Promise.all([
+        summaryPromise,
+        overviewPromise,
+        walletPromise,
+      ]);
+
+      if (!sumRes.ok) {
+        throw new Error(`Dashboard summary returned status ${sumRes.status}.`);
+      }
+      setSummary(await sumRes.json());
+      setOverview(ovRes && ovRes.ok ? await ovRes.json() : null);
+      setWalletSnap(walRes && walRes.ok ? await walRes.json() : null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to load dashboard overview.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [token, activeBranch?.id, windowMode, canViewReports, canViewFinance]);
 
   useEffect(() => {
-    async function fetchSummary() {
-      if (!token) return;
-      setIsLoading(true);
-      try {
-        const branchParam = activeBranch?.id ? `?branch_id=${activeBranch.id}` : "";
-        const res = await fetch(`${API_BASE_URL}/dashboard/summary${branchParam}`, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(activeBranch?.id ? { "X-Branch-ID": activeBranch.id } : {}),
-          },
-        });
-
-        if (res.ok) {
-          const data: DashboardSummaryData = await res.json();
-          setSummary(data);
-        }
-      } catch {
-        // Fallback gracefully
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    fetchSummary();
-  }, [token, activeBranch?.id]);
+    fetchDashboard();
+  }, [fetchDashboard]);
 
   if (!user) return null;
 
@@ -99,15 +183,20 @@ export default function DashboardOverviewPage() {
           </Badge>
         }
         actions={
-          <Link href="/branches">
-            <Button
-              variant="outline"
-              size="sm"
-              leftIcon={<Building2 className="w-3.5 h-3.5" />}
-            >
-              Manage Branches
-            </Button>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {canViewReports && (
+              <Link href="/reports">
+                <Button variant="primary" size="sm" leftIcon={<BarChart3 className="w-3.5 h-3.5" />}>
+                  Full Analytics &amp; Reports
+                </Button>
+              </Link>
+            )}
+            <Link href="/branches">
+              <Button variant="outline" size="sm" leftIcon={<Building2 className="w-3.5 h-3.5" />}>
+                Manage Branches
+              </Button>
+            </Link>
+          </div>
         }
       />
 
@@ -119,25 +208,125 @@ export default function DashboardOverviewPage() {
           </div>
           <div>
             <h3 className="text-xs font-bold text-foreground">
-              Authentic Multi-Branch Operational Context
+              Authentic Multi-Branch Operational &amp; Financial Context
             </h3>
             <p className="text-[11px] text-muted-foreground leading-relaxed">
-              All counts reflect actual database rows in your Supabase PostgreSQL instance. No simulated revenue or dummy client records.
+              Every figure reflects actual PostgreSQL rows with booked pipeline, recognized
+              completed revenue, net cash collections, and unpaid receivables cleanly separated.
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {canViewReports && (
+            <div className="inline-flex rounded-lg border border-border p-0.5 bg-muted/40">
+              <button
+                type="button"
+                onClick={() => setWindowMode("today")}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                  windowMode === "today"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground"
+                }`}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setWindowMode("30d")}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                  windowMode === "30d"
+                    ? "bg-card text-foreground shadow-sm"
+                    : "text-muted-foreground"
+                }`}
+              >
+                Last 30 Days
+              </button>
+            </div>
+          )}
           <span className="text-[11px] font-mono text-muted-foreground px-2.5 py-1 rounded-lg bg-muted border border-border">
             Branch: {activeBranch?.code || "HQ"}
-          </span>
-          <span className="text-[11px] font-mono text-primary font-semibold px-2.5 py-1 rounded-lg bg-primary/10 border border-primary/20">
-            Role: {user.roles[0]?.role || "staff"}
           </span>
         </div>
       </div>
 
-      {/* Real Metric KPI Cards */}
+      {errorMsg && <ErrorPanel title="Dashboard load error" message={errorMsg} onRetry={fetchDashboard} />}
+
+      {/* Live Revenue, Collections & Operations KPIs (when reports.view permitted) */}
+      {canViewReports && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              Live Branch Performance ({windowMode === "today" ? "Today" : "Trailing 30 Days"})
+            </h3>
+            {overview && (
+              <span className="text-[11px] text-muted-foreground font-mono">
+                {overview.boundary.from_date} to {overview.boundary.to_date} (
+                {overview.boundary.timezone})
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {isLoading ? (
+              <>
+                <SkeletonCard />
+                <SkeletonCard />
+                <SkeletonCard />
+                <SkeletonCard />
+              </>
+            ) : overview ? (
+              <>
+                <StatCard
+                  title="Recognized Revenue"
+                  value={fmtInr(overview.revenue.recognized_revenue)}
+                  change={`${overview.appointments.completed_count} completed`}
+                  trend="up"
+                  period={`Booked pipeline: ${fmtInr(overview.revenue.active_booked_revenue)}`}
+                  icon={<CheckCircle2 className="w-4 h-4" />}
+                />
+                <StatCard
+                  title="Net Cash Collections"
+                  value={fmtInr(overview.revenue.net_cash_collections)}
+                  change={`Advance: ${fmtInr(overview.revenue.advance_collected)}`}
+                  trend="up"
+                  period={`Refunds: ${fmtInr(overview.revenue.refunds_processed)}`}
+                  icon={<CreditCard className="w-4 h-4" />}
+                />
+                <StatCard
+                  title="Appointments"
+                  value={overview.appointments.total_valid_bookings}
+                  change={`${overview.appointments.completion_rate_pct}% completed`}
+                  trend="neutral"
+                  period={`${overview.appointments.cancelled_count} cancelled • ${overview.appointments.no_show_count} no-show`}
+                  icon={<Calendar className="w-4 h-4" />}
+                />
+                {walletSnap ? (
+                  <StatCard
+                    title="Completed AR / Wallet Liab."
+                    value={fmtInr(overview.revenue.completed_unpaid_balance_due)}
+                    change={`Wallet Liab: ${fmtInr(walletSnap.total_outstanding_liability)}`}
+                    trend={Number(overview.revenue.completed_unpaid_balance_due) > 0 ? "down" : "neutral"}
+                    period={`Upcoming due: ${fmtInr(overview.revenue.upcoming_balance_due)}`}
+                    icon={<Wallet className="w-4 h-4" />}
+                  />
+                ) : (
+                  <StatCard
+                    title="Outstanding Balances"
+                    value={fmtInr(overview.revenue.completed_unpaid_balance_due)}
+                    change={`Upcoming due: ${fmtInr(overview.revenue.upcoming_balance_due)}`}
+                    trend={Number(overview.revenue.completed_unpaid_balance_due) > 0 ? "down" : "neutral"}
+                    period={`Wallet redeemed: ${fmtInr(overview.revenue.wallet_applied_completed)}`}
+                    icon={<AlertTriangle className="w-4 h-4" />}
+                  />
+                )}
+              </>
+            ) : null}
+          </div>
+        </section>
+      )}
+
+      {/* Structural Database Directory Counts */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {isLoading ? (
           <>
@@ -150,31 +339,31 @@ export default function DashboardOverviewPage() {
           <>
             <StatCard
               title="Operational Branches"
-              value={summary?.total_branches_count || 1}
+              value={summary?.total_branches_count ?? 0}
               change="Live in DB"
               trend="up"
               period={summary?.active_branch_name ? `Active: ${summary.active_branch_name}` : "Configured"}
               icon={<Building2 className="w-4 h-4" />}
             />
             <StatCard
-              title="Verified Staff Principals"
-              value={summary?.active_staff_count || 1}
-              change="RBAC Active"
-              trend="up"
-              period="Argon2id Encrypted"
+              title="Active Staff & Clients"
+              value={`${summary?.active_staff_count ?? 0} / ${summary?.total_customers_count ?? 0}`}
+              change="Staff / Customers"
+              trend="neutral"
+              period={`${summary?.active_services_count ?? 0} active services`}
               icon={<Users className="w-4 h-4" />}
             />
             <StatCard
               title="Today's Hours"
               value={summary?.active_branch_is_open_today ? "Open Today" : "Closed"}
-              change={summary?.active_branch_today_hours || "09:00 AM - 08:00 PM"}
+              change={summary?.active_branch_today_hours || "Not Configured"}
               trend="neutral"
               period={summary?.active_branch_timezone || "Asia/Kolkata"}
               icon={<Clock className="w-4 h-4" />}
             />
             <StatCard
               title="Security Audit Trail"
-              value={summary?.audit_events_count || 2}
+              value={summary?.audit_events_count ?? 0}
               change="Immutable Log"
               trend="up"
               period="Append-only"
@@ -210,7 +399,7 @@ export default function DashboardOverviewPage() {
             <div className="flex items-center gap-2.5">
               <Link href="/branches">
                 <Button size="sm" variant="secondary" leftIcon={<Clock className="w-3.5 h-3.5" />}>
-                  Edit Hours & Holidays
+                  Edit Hours &amp; Holidays
                 </Button>
               </Link>
               <Link href="/roles">
@@ -223,14 +412,14 @@ export default function DashboardOverviewPage() {
         </Card>
       )}
 
-      {/* System Architecture Roadmap & Module Status */}
+      {/* System Architecture & Module Status */}
       <section className="space-y-4">
         <div>
           <h3 className="text-sm font-bold tracking-tight text-foreground flex items-center gap-2">
-            <span>System Module Status & Implementation Pipeline</span>
+            <span>Active Platform Modules</span>
           </h3>
           <p className="text-xs text-muted-foreground">
-            Complete architectural matrix showing active modules and scheduled development phases.
+            Direct shortcuts across operational, billing, marketing, inventory, and reporting workflows.
           </p>
         </div>
 

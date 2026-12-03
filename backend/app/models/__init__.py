@@ -31,6 +31,13 @@ from app.models.loyalty import (
     PackageTransaction,
     Referral,
 )
+from app.models.inventory import (
+    InventoryAlert,
+    InventoryProduct,
+    InventoryTransaction,
+    ProductConsumption,
+    ServiceProduct,
+)
 from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
 
 __all__ = [
@@ -86,6 +93,11 @@ __all__ = [
     "CustomerPackage",
     "PackageTransaction",
     "Referral",
+    "InventoryProduct",
+    "InventoryTransaction",
+    "ServiceProduct",
+    "ProductConsumption",
+    "InventoryAlert",
     "AIActionLog",
     "AIPendingAction",
     "KnowledgeArticle",

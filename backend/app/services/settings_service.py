@@ -37,6 +37,8 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
     "referral.referrer_reward_amount": 200,
     "referral.referee_reward_amount": 100,
     "referral.reward_expiry_days": 90,
+    "inventory.allow_negative_stock": False,
+    "inventory.auto_consume_on_completion": True,
     "notifications.staff_escalation_phones": [],
     "notifications.quiet_hours_start": "21:00",
     "notifications.quiet_hours_end": "09:00",

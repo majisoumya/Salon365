@@ -804,6 +804,7 @@ class BookingService:
                         reason=f"Appointment transitioned to {new_status}",
                     )
                     if new_status == "completed":
+                        from app.services.inventory_service import InventoryService
                         from app.services.loyalty.benefits_service import BenefitsService
                         from app.services.loyalty.loyalty_service import LoyaltyService
 
@@ -813,6 +814,11 @@ class BookingService:
                             appointment_id=detail.id,
                         )
                         await BenefitsService.process_referral_qualification_for_appointment(
+                            db=db,
+                            organization_id=organization_id,
+                            appointment_id=detail.id,
+                        )
+                        await InventoryService.consume_for_completed_appointment(
                             db=db,
                             organization_id=organization_id,
                             appointment_id=detail.id,

@@ -30,6 +30,7 @@ from app.api.v1.payments import router as payments_router
 from app.api.v1.wallets import router as wallets_router
 from app.api.v1.cancellations import router as cancellations_router
 from app.api.v1.ai import ai_router
+from app.api.v1.inventory import inventory_router
 from app.api.v1.loyalty import loyalty_router
 from app.api.v1.marketing import marketing_router
 from app.api.v1.notifications import notifications_router
@@ -66,4 +67,5 @@ api_v1_router.include_router(whatsapp_router)
 api_v1_router.include_router(notifications_router)
 api_v1_router.include_router(marketing_router)
 api_v1_router.include_router(loyalty_router)
+api_v1_router.include_router(inventory_router)
 api_v1_router.include_router(ai_router)

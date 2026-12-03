@@ -57,6 +57,7 @@ async def list_appointments(
         end_date=end_date,
         limit=limit,
         offset=offset,
+        user=user,
     )
 
 
@@ -90,6 +91,7 @@ async def get_appointment(
         db=db,
         organization_id=user.organization_id,
         appointment_id=appointment_id,
+        user=user,
     )
 
 

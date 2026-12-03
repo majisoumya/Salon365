@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
+from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.models.appointment import (
@@ -376,6 +377,7 @@ class PaymentService:
         appointment = res.scalar_one_or_none()
         if not appointment:
             raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+        enforce_branch_access(user, "payments.record", appointment.branch_id)
 
         if amount <= Decimal("0.00"):
             raise AppException(
@@ -818,14 +820,37 @@ class PaymentService:
         """
         now_utc = datetime.now(timezone.utc)
         canonical_provider = "test_mode" if provider_name in ("fake", "test_mode") else provider_name
-        provider = get_payment_provider(canonical_provider)
         settings = get_settings()
-        webhook_secret = (
-            secret
-            or getattr(provider, "webhook_secret", "")
-            or settings.RAZORPAY_WEBHOOK_SECRET
-            or "test_webhook_secret_key_123"
-        )
+        if canonical_provider == "test_mode" and (
+            (settings.APP_ENV or "").strip().lower() == "production"
+            or (settings.PAYMENT_PROVIDER or "").strip().lower() == "razorpay"
+        ):
+            raise AppException(
+                "SANDBOX_DISABLED",
+                "Test-mode payment webhook is disabled in live/production configuration.",
+                status_code=403,
+            )
+
+        provider = get_payment_provider(canonical_provider)
+        if canonical_provider == "test_mode":
+            webhook_secret = (
+                secret
+                or getattr(provider, "webhook_secret", "")
+                or settings.RAZORPAY_WEBHOOK_SECRET
+                or "test_webhook_secret_key_123"
+            )
+        else:
+            webhook_secret = (
+                secret
+                or getattr(provider, "webhook_secret", "")
+                or settings.RAZORPAY_WEBHOOK_SECRET
+            )
+            if not webhook_secret:
+                raise AppException(
+                    "WEBHOOK_SECRET_NOT_CONFIGURED",
+                    "Gateway webhook secret is not configured; refusing unverified webhook.",
+                    status_code=503,
+                )
 
         # 1. Cryptographic HMAC Signature Verification on raw request bytes
         if not provider.verify_webhook_signature(payload_bytes, signature, webhook_secret):
@@ -1339,6 +1364,7 @@ class PaymentService:
         payment = pay_res.scalar_one_or_none()
         if not payment:
             raise NotFoundError(f"Payment '{payment_id}' not found.")
+        enforce_branch_access(user, "payments.refund", payment.branch_id)
 
         if payment.status not in ("paid", "partially_refunded"):
             raise AppException(
@@ -1664,6 +1690,7 @@ class PaymentService:
         db: AsyncSession,
         organization_id: uuid.UUID,
         payment_id: uuid.UUID,
+        user: Optional[UserSummary] = None,
     ) -> Payment:
         res = await db.execute(
             select(Payment)
@@ -1676,6 +1703,7 @@ class PaymentService:
         payment = res.scalar_one_or_none()
         if not payment:
             raise NotFoundError(f"Payment '{payment_id}' not found.")
+        enforce_branch_access(user, "payments.read", payment.branch_id)
         return payment
 
     @staticmethod
@@ -1687,11 +1715,17 @@ class PaymentService:
         status: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
+        user: Optional[UserSummary] = None,
     ) -> Dict[str, Any]:
         """Queries payment records with filters and audit history."""
+        enforce_branch_access(user, "payments.read", branch_id)
+        allowed_branches = resolve_allowed_branch_ids(user, "payments.read")
+
         conditions = [Payment.organization_id == organization_id]
         if branch_id:
             conditions.append(Payment.branch_id == branch_id)
+        elif allowed_branches is not None:
+            conditions.append(Payment.branch_id.in_(allowed_branches))
         if appointment_id:
             conditions.append(Payment.appointment_id == appointment_id)
         if status:

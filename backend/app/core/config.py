@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = Field(default=False)
     OTP_TTL_SECONDS: int = Field(default=300)
     OTP_MAX_ATTEMPTS: int = Field(default=5)
+    LOGIN_MAX_ATTEMPTS: int = Field(default=5, ge=1)
+    LOGIN_LOCKOUT_MINUTES: int = Field(default=15, ge=1)
 
     # AI Configuration
     LLM_PROVIDER: str = Field(default="fake")

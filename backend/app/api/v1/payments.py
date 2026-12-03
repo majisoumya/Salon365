@@ -160,7 +160,7 @@ async def verify_payment_status_authorized(
 @router.post("/record-offline", response_model=PaymentResponse)
 async def record_offline_payment(
     data: PaymentRecordOfflineRequest,
-    user: UserSummary = Depends(require_permission("appointments.write")),
+    user: UserSummary = Depends(require_permission("payments.record")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -183,7 +183,7 @@ async def initiate_refund(
     payment_id: uuid.UUID,
     data: RefundCreateRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
-    user: UserSummary = Depends(require_permission("payments.record")),
+    user: UserSummary = Depends(require_permission("payments.refund")),
     db: AsyncSession = Depends(get_db),
 ):
     """Initiates a partial or full refund against a captured payment with audit logging."""
@@ -303,6 +303,7 @@ async def get_payment_detail(
         db=db,
         organization_id=user.organization_id,
         payment_id=payment_id,
+        user=user,
     )
 
 
@@ -325,4 +326,5 @@ async def list_payments(
         status=status,
         limit=limit,
         offset=offset,
+        user=user,
     )

@@ -82,7 +82,7 @@ class AuthService:
         # 4. Verify password
         if not verify_password(password, user.password_hash):
             user.failed_login_count += 1
-            if user.failed_login_count >= 5:
+            if user.failed_login_count >= settings.LOGIN_MAX_ATTEMPTS:
                 user.locked_until = now + timedelta(minutes=settings.LOGIN_LOCKOUT_MINUTES)
 
             # Audit failure

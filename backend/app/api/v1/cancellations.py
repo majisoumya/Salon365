@@ -95,6 +95,7 @@ async def evaluate_cancellation_eligibility(
         force_majeure_override=data.force_majeure_override,
         mark_no_show=data.mark_no_show,
         as_of=data.as_of,
+        user=user,
     )
 
 
@@ -136,4 +137,5 @@ async def list_cancellation_history(
         branch_id=branch_id,
         customer_id=customer_id,
         limit=limit,
+        user=user,
     )

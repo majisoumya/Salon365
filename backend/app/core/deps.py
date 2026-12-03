@@ -1,7 +1,7 @@
 """FastAPI Dependencies for Authentication, Session Resolution, and RBAC."""
 
 import uuid
-from typing import Callable, Optional
+from typing import Callable, List, Optional, Set, Tuple
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -71,10 +71,77 @@ async def get_optional_current_user(
         return None
 
 
+def _extract_request_branch_uuids(request: Request) -> List[uuid.UUID]:
+    """Collects distinct valid branch UUIDs from path params, query params, and X-Branch-ID header."""
+    raw_candidates = [
+        request.path_params.get("branch_id"),
+        request.path_params.get("b"),
+        request.query_params.get("branch_id"),
+        request.headers.get("x-branch-id"),
+    ]
+    resolved: List[uuid.UUID] = []
+    for raw in raw_candidates:
+        if not raw:
+            continue
+        try:
+            parsed = uuid.UUID(str(raw))
+        except ValueError:
+            raise AppException(
+                code="INVALID_BRANCH_ID",
+                message=f"Invalid branch identifier '{raw}'.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        if parsed not in resolved:
+            resolved.append(parsed)
+    return resolved
+
+
+def resolve_allowed_branch_ids(
+    user: Optional[UserSummary],
+    permission_code: str,
+) -> Optional[List[uuid.UUID]]:
+    """
+    Returns `None` when user holds org-wide scope for `permission_code`,
+    or the explicit list of branch UUIDs the user is authorized to access.
+    """
+    if user is None:
+        return None
+    if user.is_owner or "*" in user.permissions:
+        return None
+
+    allowed: List[uuid.UUID] = []
+    for assignment in user.roles:
+        has_perm = "*" in assignment.permissions or permission_code in assignment.permissions
+        if not has_perm:
+            continue
+        if assignment.branch_id is None:
+            return None
+        if assignment.branch_id not in allowed:
+            allowed.append(assignment.branch_id)
+    return allowed
+
+
+def enforce_branch_access(
+    user: Optional[UserSummary],
+    permission_code: str,
+    branch_id: Optional[uuid.UUID],
+) -> None:
+    """Raises 403 PERMISSION_DENIED if a branch-scoped user attempts cross-branch access."""
+    if user is None or branch_id is None:
+        return
+    if not user.has_permission(permission_code, branch_id=branch_id):
+        raise AppException(
+            code="PERMISSION_DENIED",
+            message=f"Access denied for branch '{branch_id}' (missing '{permission_code}').",
+            status_code=status.HTTP_403_FORBIDDEN,
+            details={"required_permission": permission_code, "branch_id": str(branch_id)},
+        )
+
+
 def require_permission(permission_code: str) -> Callable:
     """
     Dependency factory checking whether the authenticated user holds the required permission code.
-    Inspects Request path parameters ('branch_id', 'b') or 'X-Branch-ID' header to enforce branch scoping.
+    Inspects path params ('branch_id', 'b'), query param ('branch_id'), and 'X-Branch-ID' header.
     Owner role ('*') always passes.
     """
 
@@ -82,29 +149,27 @@ def require_permission(permission_code: str) -> Callable:
         request: Request,
         current_user: UserSummary = Depends(get_current_user),
     ) -> UserSummary:
-        # Check if branch_id is present in path or header
-        raw_branch_id = (
-            request.path_params.get("branch_id")
-            or request.path_params.get("b")
-            or request.headers.get("x-branch-id")
-        )
-        branch_uuid: Optional[uuid.UUID] = None
-        if raw_branch_id:
-            try:
-                branch_uuid = uuid.UUID(str(raw_branch_id))
-            except ValueError:
-                pass
-
-        if not current_user.has_permission(permission_code, branch_id=branch_uuid):
-            raise AppException(
-                code="PERMISSION_DENIED",
-                message=f"Access denied. Missing required permission: '{permission_code}'.",
-                status_code=status.HTTP_403_FORBIDDEN,
-                details={
-                    "required_permission": permission_code,
-                    "branch_id": str(branch_uuid) if branch_uuid else None,
-                },
-            )
+        branch_uuids = _extract_request_branch_uuids(request)
+        if not branch_uuids:
+            if not current_user.has_permission(permission_code, branch_id=None):
+                raise AppException(
+                    code="PERMISSION_DENIED",
+                    message=f"Access denied. Missing required permission: '{permission_code}'.",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    details={"required_permission": permission_code, "branch_id": None},
+                )
+        else:
+            for branch_uuid in branch_uuids:
+                if not current_user.has_permission(permission_code, branch_id=branch_uuid):
+                    raise AppException(
+                        code="PERMISSION_DENIED",
+                        message=f"Access denied. Missing required permission: '{permission_code}'.",
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        details={
+                            "required_permission": permission_code,
+                            "branch_id": str(branch_uuid),
+                        },
+                    )
 
         return current_user
 
@@ -131,25 +196,24 @@ def require_role(role_name: str) -> Callable:
         request: Request,
         current_user: UserSummary = Depends(get_current_user),
     ) -> UserSummary:
-        raw_branch_id = (
-            request.path_params.get("branch_id")
-            or request.path_params.get("b")
-            or request.headers.get("x-branch-id")
-        )
-        branch_uuid: Optional[uuid.UUID] = None
-        if raw_branch_id:
-            try:
-                branch_uuid = uuid.UUID(str(raw_branch_id))
-            except ValueError:
-                pass
-
-        if not current_user.has_role(role_name, branch_id=branch_uuid):
-            raise AppException(
-                code="ROLE_REQUIRED",
-                message=f"Access restricted to users with '{role_name}' role.",
-                status_code=status.HTTP_403_FORBIDDEN,
-                details={"required_role": role_name},
-            )
+        branch_uuids = _extract_request_branch_uuids(request)
+        if not branch_uuids:
+            if not current_user.has_role(role_name, branch_id=None):
+                raise AppException(
+                    code="ROLE_REQUIRED",
+                    message=f"Access restricted to users with '{role_name}' role.",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    details={"required_role": role_name},
+                )
+        else:
+            for branch_uuid in branch_uuids:
+                if not current_user.has_role(role_name, branch_id=branch_uuid):
+                    raise AppException(
+                        code="ROLE_REQUIRED",
+                        message=f"Access restricted to users with '{role_name}' role.",
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        details={"required_role": role_name, "branch_id": str(branch_uuid)},
+                    )
         return current_user
 
     return role_checker

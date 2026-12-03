@@ -18,6 +18,7 @@ from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.models.appointment import (
@@ -104,6 +105,7 @@ class CancellationService:
         force_majeure_override: bool = False,
         mark_no_show: bool = False,
         as_of: Optional[datetime] = None,
+        user: Optional[UserSummary] = None,
     ) -> CancellationEligibilityResponse:
         """
         Dry-run eligibility calculator computing exact credit, refund, or forfeiture amounts
@@ -119,6 +121,7 @@ class CancellationService:
         appt = appt_res.scalar_one_or_none()
         if not appt:
             raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+        enforce_branch_access(user, "appointments.read", appt.branch_id)
 
         fallback_policy = await CancellationService.get_policy(
             db=db, organization_id=organization_id, branch_id=appt.branch_id
@@ -376,6 +379,7 @@ class CancellationService:
         )
         existing_rec = existing_rec_res.scalar_one_or_none()
         if existing_rec:
+            enforce_branch_access(user, "appointments.write", existing_rec.branch_id)
             return CancellationRecordResponse(
                 id=existing_rec.id,
                 organization_id=existing_rec.organization_id,
@@ -407,14 +411,8 @@ class CancellationService:
             force_majeure_override=force_majeure_override,
             mark_no_show=mark_no_show,
             as_of=now_utc,
+            user=None,
         )
-        if not eval_res.can_cancel:
-            raise AppException(
-                "INVALID_CANCELLATION_STATE",
-                f"Appointment in '{eval_res.appointment_status}' status cannot be cancelled.",
-                status_code=400,
-            )
-
         # Load appointment with lock for update
         appt_res = await db.execute(
             select(Appointment)
@@ -426,6 +424,13 @@ class CancellationService:
             .with_for_update()
         )
         appt = appt_res.scalar_one()
+        enforce_branch_access(user, "appointments.write", appt.branch_id)
+        if not eval_res.can_cancel:
+            raise AppException(
+                "INVALID_CANCELLATION_STATE",
+                f"Appointment in '{eval_res.appointment_status}' status cannot be cancelled.",
+                status_code=400,
+            )
 
         old_status = appt.status
         target_status = "no_show" if mark_no_show else "cancelled"
@@ -589,11 +594,16 @@ class CancellationService:
         branch_id: Optional[uuid.UUID] = None,
         customer_id: Optional[uuid.UUID] = None,
         limit: int = 50,
+        user: Optional[UserSummary] = None,
     ) -> List[CancellationRecordResponse]:
         """Queries cancellation financial outcome audit history."""
+        enforce_branch_access(user, "appointments.read", branch_id)
+        allowed_branches = resolve_allowed_branch_ids(user, "appointments.read")
         conditions = [CancellationRecord.organization_id == organization_id]
         if branch_id:
             conditions.append(CancellationRecord.branch_id == branch_id)
+        elif allowed_branches is not None:
+            conditions.append(CancellationRecord.branch_id.in_(allowed_branches))
         if customer_id:
             conditions.append(CancellationRecord.customer_id == customer_id)
 

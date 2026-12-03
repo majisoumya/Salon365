@@ -84,10 +84,22 @@ def ops_user(org_id, branch_id) -> UserSummary:
             RoleBranchAssignment(
                 role="branch_manager",
                 branch_id=branch_id,
-                permissions=["payments.read", "payments.record", "appointments.read", "appointments.write"],
+                permissions=[
+                    "payments.read",
+                    "payments.record",
+                    "payments.refund",
+                    "appointments.read",
+                    "appointments.write",
+                ],
             )
         ],
-        permissions=["payments.read", "payments.record", "appointments.read", "appointments.write"],
+        permissions=[
+            "payments.read",
+            "payments.record",
+            "payments.refund",
+            "appointments.read",
+            "appointments.write",
+        ],
     )
 
 

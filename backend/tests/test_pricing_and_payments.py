@@ -573,13 +573,15 @@ async def test_record_offline_payment_confirms_appointment(org_id, branch_id, cu
 
     mock_db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=appt))
 
+    from app.schemas.auth import RoleBranchAssignment
+
     staff_user = UserSummary(
         id=uuid.uuid4(),
         email="staff@salon.com",
         full_name="Desk Staff",
         organization_id=org_id,
         is_active=True,
-        roles=[],
+        roles=[RoleBranchAssignment(role="receptionist", branch_id=branch_id, permissions=["payments.record"])],
         permissions=["payments.record"],
     )
 

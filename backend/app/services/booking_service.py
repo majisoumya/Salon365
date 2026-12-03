@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError, SlotUnavailableError
 from app.db.base import generate_uuid
 from app.models.appointment import (
@@ -326,6 +327,7 @@ class BookingService:
         Enforces the database GiST exclusion constraint guaranteeing zero double-bookings.
         """
         # 1. Idempotency Check
+        enforce_branch_access(user, "appointments.write", data.branch_id)
         if data.idempotency_key:
             existing_res = await db.execute(
                 select(Appointment)
@@ -605,6 +607,7 @@ class BookingService:
         appointment = res.scalar_one_or_none()
         if not appointment:
             raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+        enforce_branch_access(user, "appointments.write", appointment.branch_id)
 
         if appointment.status in ("completed", "cancelled", "no_show"):
             raise AppException(
@@ -711,6 +714,14 @@ class BookingService:
         appointment = res.scalar_one_or_none()
         if not appointment:
             raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+        req_perm = (
+            "appointments.write"
+            if data.status == "cancelled"
+            and user is not None
+            and not user.has_permission("appointments.status", branch_id=appointment.branch_id)
+            else "appointments.status"
+        )
+        enforce_branch_access(user, req_perm, appointment.branch_id)
 
         old_status = appointment.status
         new_status = data.status
@@ -856,8 +867,12 @@ class BookingService:
         end_date: Optional[datetime] = None,
         limit: int = 50,
         offset: int = 0,
+        user: Optional[UserSummary] = None,
     ) -> List[AppointmentSummaryResponse]:
         """Queries appointments with filtering, search and eager relationship loading."""
+        enforce_branch_access(user, "appointments.read", branch_id)
+        allowed_branches = resolve_allowed_branch_ids(user, "appointments.read")
+
         query = (
             select(Appointment)
             .options(
@@ -871,6 +886,8 @@ class BookingService:
 
         if branch_id:
             query = query.where(Appointment.branch_id == branch_id)
+        elif allowed_branches is not None:
+            query = query.where(Appointment.branch_id.in_(allowed_branches))
         if customer_id:
             query = query.where(Appointment.customer_id == customer_id)
         if status_filter:
@@ -960,6 +977,7 @@ class BookingService:
         db: AsyncSession,
         organization_id: uuid.UUID,
         appointment_id: uuid.UUID,
+        user: Optional[UserSummary] = None,
     ) -> AppointmentDetailResponse:
         """Fetches complete appointment record with service breakdown and status history."""
         res = await db.execute(
@@ -979,6 +997,7 @@ class BookingService:
         appointment = res.scalar_one_or_none()
         if not appointment:
             raise NotFoundError(f"Appointment '{appointment_id}' not found.")
+        enforce_branch_access(user, "appointments.read", appointment.branch_id)
 
         return BookingService._format_detail(appointment)
 

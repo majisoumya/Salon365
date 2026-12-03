@@ -127,6 +127,12 @@ const NAV_ITEMS: NavItem[] = [
     permission: "reports.view",
   },
   {
+    name: "AI Business Assistant",
+    href: "/assistant",
+    icon: Sparkles,
+    permission: "reports.view",
+  },
+  {
     name: "Roles & RBAC",
     href: "/roles",
     icon: ShieldCheck,

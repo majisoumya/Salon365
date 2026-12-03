@@ -39,7 +39,15 @@ from app.models.inventory import (
     ServiceProduct,
 )
 from app.models.commission import CommissionRule, StaffCommission
-from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
+from app.models.ai import (
+    AIActionLog,
+    AIPendingAction,
+    ExecutiveBriefingRun,
+    ExecutiveBriefingSchedule,
+    KnowledgeArticle,
+    OwnerAssistantPendingAction,
+    OwnerAssistantSession,
+)
 
 __all__ = [
     "Base",
@@ -104,4 +112,8 @@ __all__ = [
     "AIActionLog",
     "AIPendingAction",
     "KnowledgeArticle",
+    "OwnerAssistantSession",
+    "OwnerAssistantPendingAction",
+    "ExecutiveBriefingSchedule",
+    "ExecutiveBriefingRun",
 ]

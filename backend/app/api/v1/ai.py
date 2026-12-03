@@ -8,25 +8,53 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import require_permission
-from app.core.errors import NotFoundError
+from app.core.deps import get_current_user, require_permission
+from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.db.session import get_db
-from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
+from app.models.ai import (
+    AIActionLog,
+    AIPendingAction,
+    ExecutiveBriefingRun,
+    ExecutiveBriefingSchedule,
+    KnowledgeArticle,
+    OwnerAssistantPendingAction,
+    OwnerAssistantSession,
+)
 from app.models.tenancy import Branch
 from app.schemas.ai import (
     AIActionLogResponse,
     AIPendingActionResponse,
     AIReceptionistTurnRequest,
     AIReceptionistTurnResponse,
+    BriefingGenerateRequest,
+    BriefingRunResponse,
+    BriefingScheduleResponse,
+    BriefingScheduleUpsertRequest,
     KnowledgeArticleCreate,
     KnowledgeArticleResponse,
+    OwnerActionConfirmRequest,
+    OwnerAssistantChatRequest,
+    OwnerAssistantChatResponse,
+    OwnerAssistantPendingSummary,
+    OwnerAssistantSessionResponse,
+    ProcessBriefingsResponse,
 )
 from app.schemas.auth import UserSummary
 from app.schemas.whatsapp import WhatsAppConversationResponse
+from app.services.ai.owner_assistant_service import OwnerAssistantService
+from app.services.ai.owner_tools import execute_confirmed_campaign_action
 from app.services.ai.receptionist_graph import ReceptionistService
 
-ai_router = APIRouter(tags=["AI Receptionist & Grounding"])
+ai_router = APIRouter(tags=["AI Receptionist & Owner Business Assistant"])
+
+
+async def require_owner_assistant_user(
+    current_user: UserSummary = Depends(get_current_user),
+) -> UserSummary:
+    """Restricts AI Business Assistant routes strictly to authorized owners and branch managers."""
+    OwnerAssistantService.assert_owner_or_manager(current_user)
+    return current_user
 
 
 @ai_router.post(
@@ -87,16 +115,28 @@ async def list_ai_pending_actions(
 async def list_ai_action_logs(
     branch_id: Optional[uuid.UUID] = Query(None),
     conversation_id: Optional[uuid.UUID] = Query(None),
+    actor_kind: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
-    user: UserSummary = Depends(require_permission("conversations.read")),
+    user: UserSummary = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Lists recent AI tool invocations, validation statuses, latencies, and token counts."""
+    if actor_kind == "owner_assistant":
+        OwnerAssistantService.assert_owner_or_manager(user)
+    elif not user.has_permission("conversations.read"):
+        raise AppException(
+            "PERMISSION_DENIED",
+            "Missing required permission 'conversations.read'.",
+            status_code=403,
+        )
+
     stmt = select(AIActionLog).where(AIActionLog.organization_id == user.organization_id)
     if branch_id:
         stmt = stmt.where(AIActionLog.branch_id == branch_id)
     if conversation_id:
         stmt = stmt.where(AIActionLog.conversation_id == conversation_id)
+    if actor_kind:
+        stmt = stmt.where(AIActionLog.actor_kind == actor_kind)
 
     stmt = stmt.order_by(desc(AIActionLog.created_at)).limit(limit)
     res = await db.execute(stmt)
@@ -254,3 +294,229 @@ async def handback_conversation(
         actor_user_id=user.id,
     )
     return _to_conv_response(conv)
+
+
+# ============================================================================
+# STEP 28: OWNER / MANAGER AI BUSINESS ASSISTANT & EXECUTIVE BRIEFINGS
+# ============================================================================
+
+
+@ai_router.post(
+    "/ai/assistant/chat",
+    response_model=OwnerAssistantChatResponse,
+)
+async def owner_assistant_chat(
+    data: OwnerAssistantChatRequest,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Executes one grounded AI Business Assistant turn for an authorized owner/manager.
+    Enforces org/branch isolation, separates real DB metrics from suggestions, and requires
+    explicit two-step confirmation before creating campaigns or promotional rules.
+    """
+    return await OwnerAssistantService.handle_chat(db=db, user=user, req=data)
+
+
+@ai_router.get(
+    "/ai/assistant/sessions",
+    response_model=List[OwnerAssistantSessionResponse],
+)
+async def list_owner_assistant_sessions(
+    limit: int = Query(20, ge=1, le=100),
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists previous AI Business Assistant sessions belonging to the authenticated user."""
+    res = await db.execute(
+        select(OwnerAssistantSession)
+        .where(
+            OwnerAssistantSession.organization_id == user.organization_id,
+            OwnerAssistantSession.user_id == user.id,
+        )
+        .order_by(desc(OwnerAssistantSession.last_active_at))
+        .limit(limit)
+    )
+    return [OwnerAssistantSessionResponse.model_validate(r) for r in res.scalars().all()]
+
+
+@ai_router.get(
+    "/ai/assistant/sessions/{session_id}",
+    response_model=OwnerAssistantSessionResponse,
+)
+async def get_owner_assistant_session(
+    session_id: uuid.UUID,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieves a specific AI Business Assistant conversation owned by the caller."""
+    row = (
+        await db.execute(
+            select(OwnerAssistantSession).where(
+                OwnerAssistantSession.id == session_id,
+                OwnerAssistantSession.organization_id == user.organization_id,
+                OwnerAssistantSession.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not row:
+        raise NotFoundError(f"Assistant session '{session_id}' not found.")
+    return OwnerAssistantSessionResponse.model_validate(row)
+
+
+@ai_router.post(
+    "/ai/assistant/actions/{confirmation_id}/confirm",
+    response_model=OwnerAssistantPendingSummary,
+)
+async def confirm_owner_assistant_action(
+    confirmation_id: uuid.UUID,
+    data: Optional[OwnerActionConfirmRequest] = None,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Explicitly confirms and creates a validated campaign/offer from a pending AI draft."""
+    pending, _ = await execute_confirmed_campaign_action(
+        db=db,
+        organization_id=user.organization_id,
+        user=user,
+        confirmation_id=confirmation_id,
+        submit_for_approval=data.submit_for_approval if data else True,
+    )
+    db.add(
+        AIActionLog(
+            id=generate_uuid(),
+            organization_id=user.organization_id,
+            branch_id=pending.branch_id,
+            conversation_id=None,
+            actor_kind="owner_assistant",
+            tool_name="confirm_campaign_offer_ui",
+            arguments={"confirmation_id": str(confirmation_id)},
+            result_summary=pending.result_snapshot,
+            status="ok",
+            latency_ms=0,
+            llm_model="explicit-user-confirm",
+            prompt_version="owner_assistant_v1.0.0",
+        )
+    )
+    await db.commit()
+    return OwnerAssistantPendingSummary.model_validate(pending)
+
+
+@ai_router.post(
+    "/ai/assistant/actions/{confirmation_id}/cancel",
+    response_model=OwnerAssistantPendingSummary,
+)
+async def cancel_owner_assistant_action(
+    confirmation_id: uuid.UUID,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Cancels a pending AI campaign/offer draft without creating any database campaign."""
+    pending = (
+        await db.execute(
+            select(OwnerAssistantPendingAction).where(
+                OwnerAssistantPendingAction.id == confirmation_id,
+                OwnerAssistantPendingAction.organization_id == user.organization_id,
+                OwnerAssistantPendingAction.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not pending:
+        raise NotFoundError(f"Pending action '{confirmation_id}' not found.")
+    if pending.status == "pending":
+        pending.status = "cancelled"
+        pending.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(pending)
+    return OwnerAssistantPendingSummary.model_validate(pending)
+
+
+@ai_router.get(
+    "/ai/assistant/briefing-schedule",
+    response_model=List[BriefingScheduleResponse],
+)
+async def list_briefing_schedules(
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists Morning & Evening executive briefing schedules configured by the caller."""
+    res = await db.execute(
+        select(ExecutiveBriefingSchedule).where(
+            ExecutiveBriefingSchedule.organization_id == user.organization_id,
+            ExecutiveBriefingSchedule.user_id == user.id,
+        )
+    )
+    return [BriefingScheduleResponse.model_validate(r) for r in res.scalars().all()]
+
+
+@ai_router.put(
+    "/ai/assistant/briefing-schedule",
+    response_model=BriefingScheduleResponse,
+)
+async def upsert_briefing_schedule(
+    data: BriefingScheduleUpsertRequest,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Configures automated Morning/Evening executive summary times and delivery channel."""
+    return await OwnerAssistantService.upsert_briefing_schedule(db=db, user=user, req=data)
+
+
+@ai_router.get(
+    "/ai/assistant/briefings",
+    response_model=List[BriefingRunResponse],
+)
+async def list_briefing_runs(
+    limit: int = Query(20, ge=1, le=100),
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists generated Morning & Evening executive briefings for the caller."""
+    res = await db.execute(
+        select(ExecutiveBriefingRun)
+        .where(
+            ExecutiveBriefingRun.organization_id == user.organization_id,
+            ExecutiveBriefingRun.user_id == user.id,
+        )
+        .order_by(desc(ExecutiveBriefingRun.created_at))
+        .limit(limit)
+    )
+    return [BriefingRunResponse.model_validate(r) for r in res.scalars().all()]
+
+
+@ai_router.post(
+    "/ai/assistant/briefings/generate",
+    response_model=BriefingRunResponse,
+)
+async def generate_executive_briefing_now(
+    data: BriefingGenerateRequest,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generates a grounded Morning or Evening executive brief on demand (idempotent per day)."""
+    run, _ = await OwnerAssistantService.generate_briefing_for_user(
+        db=db,
+        user=user,
+        briefing_type=data.briefing_type,
+        branch_id=data.branch_id,
+        brief_date=data.brief_date,
+    )
+    return run
+
+
+@ai_router.post(
+    "/ai/assistant/briefings/process-due",
+    response_model=ProcessBriefingsResponse,
+)
+async def process_due_executive_briefings(
+    as_of: Optional[datetime] = Query(None, description="Optional UTC timestamp override for scheduler verification"),
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Processes due Morning/Evening executive briefing schedules across the organization."""
+    return await OwnerAssistantService.process_due_briefings(
+        db=db,
+        organization_id=user.organization_id,
+        actor_user=user,
+        as_of=as_of,
+    )

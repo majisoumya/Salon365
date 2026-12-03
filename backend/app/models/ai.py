@@ -176,3 +176,205 @@ class AIPendingAction(Base, TimestampMixin):
         Index("idx_ai_pending_conv_status", "conversation_id", "status", "expires_at"),
         Index("uq_ai_pending_org_idem", "organization_id", "idempotency_key", unique=True),
     )
+
+
+class OwnerAssistantSession(Base, TimestampMixin):
+    """Conversational session state for authenticated owner/manager business assistant."""
+
+    __tablename__ = "owner_assistant_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=generate_uuid
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    branch_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("branches.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    title: Mapped[str] = mapped_column(String(200), default="Executive Session", nullable=False)
+    messages: Mapped[List[Dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    turn_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("idx_owner_ai_sessions_user", "organization_id", "user_id", "last_active_at"),
+    )
+
+
+class OwnerAssistantPendingAction(Base, TimestampMixin):
+    """
+    Two-step confirmation gate for validated owner/manager AI mutations
+    (e.g., offer & campaign creation). Requires explicit confirmation by the same
+    authenticated user before writing any campaign or pricing rule.
+    """
+
+    __tablename__ = "owner_assistant_pending_actions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=generate_uuid
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("owner_assistant_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    branch_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("branches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    action_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(150), nullable=False)
+    payload: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    preview_summary: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    result_snapshot: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    summary_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "action_type IN ('create_campaign_offer')",
+            name="chk_owner_ai_pending_action_type",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'confirmed', 'cancelled', 'expired')",
+            name="chk_owner_ai_pending_status",
+        ),
+        Index("idx_owner_ai_pending_user_status", "user_id", "status", "expires_at"),
+        Index("uq_owner_ai_pending_org_idem", "organization_id", "idempotency_key", unique=True),
+    )
+
+
+class ExecutiveBriefingSchedule(Base, TimestampMixin):
+    """
+    Configurable Morning & Evening AI executive briefing schedule per organization/branch/user.
+    """
+
+    __tablename__ = "executive_briefing_schedules"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=generate_uuid
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    branch_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("branches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    morning_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    morning_time: Mapped[str] = mapped_column(String(5), default="08:30", nullable=False)
+    evening_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    evening_time: Mapped[str] = mapped_column(String(5), default="20:30", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+    delivery_channel: Mapped[str] = mapped_column(String(20), default="dashboard", nullable=False)
+    recipient_phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "delivery_channel IN ('dashboard', 'whatsapp', 'both')",
+            name="chk_briefing_delivery_channel",
+        ),
+        Index("uq_briefing_sched_org_user_branch", "organization_id", "user_id", "branch_id", unique=True),
+    )
+
+
+class ExecutiveBriefingRun(Base, TimestampMixin):
+    """
+    Idempotent generated Morning/Evening briefing record backed strictly by real database metrics.
+    """
+
+    __tablename__ = "executive_briefing_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=generate_uuid
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    schedule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("executive_briefing_schedules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    branch_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("branches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    briefing_type: Mapped[str] = mapped_column(String(20), nullable=False)  # morning | evening
+    brief_date: Mapped[str] = mapped_column(String(10), nullable=False)  # YYYY-MM-DD local
+    summary_text: Mapped[str] = mapped_column(Text, nullable=False)
+    grounded_metrics: Mapped[Dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    suggestions: Mapped[List[str]] = mapped_column(JSONB, default=list, nullable=False)
+    limitations: Mapped[List[str]] = mapped_column(JSONB, default=list, nullable=False)
+    delivery_channel: Mapped[str] = mapped_column(String(20), default="dashboard", nullable=False)
+    notification_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("notifications.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    dedupe_key: Mapped[str] = mapped_column(String(160), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "briefing_type IN ('morning', 'evening')",
+            name="chk_briefing_run_type",
+        ),
+        Index("uq_briefing_run_org_dedupe", "organization_id", "dedupe_key", unique=True),
+        Index("idx_briefing_run_user_date", "organization_id", "user_id", "brief_date"),
+    )

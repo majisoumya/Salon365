@@ -1417,6 +1417,21 @@ class PaymentService:
 
         await db.commit()
         await db.refresh(refund_row)
+
+        if isinstance(db, AsyncSession) and payment.appointment_id and payment.status == "refunded":
+            try:
+                from app.services.loyalty.loyalty_service import LoyaltyService
+
+                await LoyaltyService.reverse_points_for_refund(
+                    db=db,
+                    organization_id=organization_id,
+                    appointment_id=payment.appointment_id,
+                    reason=f"Payment {payment.id} fully refunded",
+                    actor_user=user,
+                )
+            except Exception as exc:
+                logger.warning("Failed loyalty points reversal on refund: %s", exc)
+
         return refund_row
 
     @staticmethod

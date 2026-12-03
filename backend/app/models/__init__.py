@@ -21,6 +21,16 @@ from app.models.wallet import CancellationRecord, Wallet, WalletTransaction
 from app.models.whatsapp import WhatsAppConversation, WhatsAppMessage
 from app.models.notification import Notification
 from app.models.marketing import Campaign, CampaignRecipient, CustomerSegment, RetentionRule
+from app.models.loyalty import (
+    CustomerMembership,
+    CustomerPackage,
+    LoyaltyAccount,
+    LoyaltyTransaction,
+    MembershipPlan,
+    PackagePlan,
+    PackageTransaction,
+    Referral,
+)
 from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
 
 __all__ = [
@@ -68,6 +78,14 @@ __all__ = [
     "RetentionRule",
     "Campaign",
     "CampaignRecipient",
+    "LoyaltyAccount",
+    "LoyaltyTransaction",
+    "MembershipPlan",
+    "CustomerMembership",
+    "PackagePlan",
+    "CustomerPackage",
+    "PackageTransaction",
+    "Referral",
     "AIActionLog",
     "AIPendingAction",
     "KnowledgeArticle",

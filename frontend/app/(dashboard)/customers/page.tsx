@@ -34,6 +34,7 @@ import {
   Building2,
   Copy,
   Check,
+  Award,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -149,7 +150,13 @@ export default function CustomersManagementPage() {
   const [isDetailOpen, setIsDetailOpen] = useState<boolean>(false);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerDetail | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState<boolean>(false);
-  const [activeDetailTab, setActiveDetailTab] = useState<"profile" | "preferences" | "consent" | "notes">("profile");
+  const [activeDetailTab, setActiveDetailTab] = useState<"profile" | "preferences" | "consent" | "notes" | "rewards">("profile");
+  const [custRewardsSummary, setCustRewardsSummary] = useState<{
+    loyalty: any;
+    memberships: any[];
+    packages: any[];
+    referrals: any;
+  } | null>(null);
 
   // Phone Lookup Modal
   const [isLookupOpen, setIsLookupOpen] = useState<boolean>(false);
@@ -292,18 +299,32 @@ export default function CustomersManagementPage() {
   }, [loadCustomers, loadStaffOptions]);
 
   // Load Customer Detail
-  const openCustomerDetail = async (customerId: string, defaultTab: "profile" | "preferences" | "consent" | "notes" = "profile") => {
+  const openCustomerDetail = async (customerId: string, defaultTab: "profile" | "preferences" | "consent" | "notes" | "rewards" = "profile") => {
     if (!token) return;
     setIsLoadingDetail(true);
     setIsDetailOpen(true);
     setActiveDetailTab(defaultTab);
+    setCustRewardsSummary(null);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/customers/${customerId}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
+      const [res, lRes, mRes, pRes, rRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/customers/${customerId}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+        }),
+        fetch(`${API_BASE_URL}/customers/${customerId}/loyalty`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/customers/${customerId}/memberships`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/customers/${customerId}/packages`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/customers/${customerId}/referrals`, { headers: { Authorization: `Bearer ${token}` } }),
+      ]);
+
+      setCustRewardsSummary({
+        loyalty: lRes.ok ? await lRes.json() : null,
+        memberships: mRes.ok ? await mRes.json() : [],
+        packages: pRes.ok ? await pRes.json() : [],
+        referrals: rRes.ok ? await rRes.json() : null,
       });
 
       if (res.ok) {
@@ -1522,6 +1543,17 @@ export default function CustomersManagementPage() {
                 <FileText className="w-3.5 h-3.5" />
                 Consultation Notes ({selectedCustomer.notes.length})
               </button>
+              <button
+                onClick={() => setActiveDetailTab("rewards")}
+                className={`py-2 px-3 font-semibold border-b-2 transition-all flex items-center gap-1.5 ${
+                  activeDetailTab === "rewards"
+                    ? "border-primary text-primary"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                Loyalty, Plans & Referrals
+              </button>
             </div>
 
             {/* TAB 1: PROFILE & CONTACT */}
@@ -1890,6 +1922,72 @@ export default function CustomersManagementPage() {
                           </div>
                         </div>
                         <p className="text-foreground whitespace-pre-wrap leading-relaxed">{n.note}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: LOYALTY, MEMBERSHIPS, PACKAGES & REFERRALS */}
+            {activeDetailTab === "rewards" && (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-xl border border-border bg-muted/30">
+                    <p className="text-[11px] text-muted-foreground">Loyalty Balance & Tier</p>
+                    <p className="text-lg font-bold text-foreground">
+                      {custRewardsSummary?.loyalty?.points_balance ?? 0} pts{" "}
+                      <span className="text-xs font-medium text-muted-foreground">
+                        (₹{custRewardsSummary?.loyalty?.estimated_monetary_value ?? "0.00"})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-primary font-semibold capitalize mt-0.5">
+                      Tier: {custRewardsSummary?.loyalty?.tier ?? "standard"}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl border border-border bg-muted/30">
+                    <p className="text-[11px] text-muted-foreground">Referral Code & Wallet Rewards</p>
+                    <p className="text-base font-bold tracking-wider text-primary">
+                      {custRewardsSummary?.referrals?.referral_code || "Generating..."}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Rewarded: {custRewardsSummary?.referrals?.rewarded_count ?? 0} • Earned: ₹
+                      {custRewardsSummary?.referrals?.total_wallet_rewards_earned ?? "0.00"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-border space-y-2">
+                  <p className="font-semibold text-foreground">Memberships ({custRewardsSummary?.memberships?.length ?? 0})</p>
+                  {!custRewardsSummary?.memberships?.length ? (
+                    <p className="text-muted-foreground">No active or past memberships.</p>
+                  ) : (
+                    custRewardsSummary.memberships.map((m: any) => (
+                      <div key={m.id} className="flex items-center justify-between text-[11px] py-1 border-b last:border-0 border-border">
+                        <span className="font-medium text-foreground">
+                          {m.plan_name} ({m.discount_percent}% off)
+                        </span>
+                        <span className="text-muted-foreground">
+                          {m.status} • ends {new Date(m.ends_at).toLocaleDateString()}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-border space-y-2">
+                  <p className="font-semibold text-foreground">Prepaid Packages ({custRewardsSummary?.packages?.length ?? 0})</p>
+                  {!custRewardsSummary?.packages?.length ? (
+                    <p className="text-muted-foreground">No prepaid packages purchased.</p>
+                  ) : (
+                    custRewardsSummary.packages.map((p: any) => (
+                      <div key={p.id} className="flex items-center justify-between text-[11px] py-1 border-b last:border-0 border-border">
+                        <span className="font-medium text-foreground">
+                          {p.plan_name} ({p.sessions_remaining}/{p.sessions_total} sessions left)
+                        </span>
+                        <span className="text-muted-foreground">
+                          {p.status} • exp {new Date(p.expires_at).toLocaleDateString()}
+                        </span>
                       </div>
                     ))
                   )}

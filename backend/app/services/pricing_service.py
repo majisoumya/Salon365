@@ -348,6 +348,54 @@ class PricingService:
                 status_code=400,
             )
 
+        # 6c. Evaluate Active Customer Membership Discount (Foundation)
+        if request.customer_id and isinstance(db, AsyncSession):
+            try:
+                from app.models.loyalty import CustomerMembership
+
+                mem_res = await db.execute(
+                    select(CustomerMembership)
+                    .options(selectinload(CustomerMembership.plan))
+                    .where(
+                        CustomerMembership.organization_id == organization_id,
+                        CustomerMembership.customer_id == request.customer_id,
+                        CustomerMembership.status == "active",
+                        CustomerMembership.starts_at <= now_utc,
+                        CustomerMembership.ends_at > now_utc,
+                        or_(
+                            CustomerMembership.branch_id.is_(None),
+                            CustomerMembership.branch_id == request.branch_id,
+                        ),
+                    )
+                    .order_by(CustomerMembership.discount_percent.desc())
+                )
+                for mem in mem_res.scalars().all():
+                    allowed = {str(s) for s in (mem.service_ids or []) if s}
+                    if allowed and not any(sid in allowed for sid in service_ids_in_quote):
+                        continue
+                    remaining_base = max(Decimal("0.00"), subtotal - discount_total)
+                    if remaining_base <= Decimal("0.00") or mem.discount_percent <= Decimal("0.00"):
+                        break
+                    mem_disc = round_curr(
+                        min((subtotal * mem.discount_percent) / Decimal("100.00"), remaining_base)
+                    )
+                    if mem_disc > Decimal("0.00"):
+                        discount_total += mem_disc
+                        applied_rules.append(
+                            AppliedRuleSummary(
+                                rule_id=mem.plan_id,
+                                rule_name=f"Membership: {mem.plan.name}" if getattr(mem, "plan", None) else "Active Membership",
+                                rule_type="membership",
+                                adjustment_type="percent",
+                                adjustment_value=mem.discount_percent,
+                                calculated_amount=mem_disc,
+                                description=f"{mem.discount_percent}% member benefit",
+                            )
+                        )
+                    break
+            except Exception as exc:
+                logger.warning("Failed evaluating membership benefit on quote: %s", exc)
+
         # 7. Final Calculations
         subtotal = round_curr(subtotal)
         discount_total = round_curr(min(discount_total, subtotal))

@@ -29,6 +29,7 @@ import {
   Palette,
   Shield,
   Wallet,
+  Award,
 } from "lucide-react";
 
 interface NavItem {
@@ -97,6 +98,12 @@ const NAV_ITEMS: NavItem[] = [
     name: "Marketing",
     href: "/marketing",
     icon: Megaphone,
+    permission: "marketing.manage",
+  },
+  {
+    name: "Loyalty & Benefits",
+    href: "/loyalty",
+    icon: Award,
     permission: "marketing.manage",
   },
   {

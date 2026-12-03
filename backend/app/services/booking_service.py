@@ -803,6 +803,20 @@ class BookingService:
                         appointment_id=detail.id,
                         reason=f"Appointment transitioned to {new_status}",
                     )
+                    if new_status == "completed":
+                        from app.services.loyalty.benefits_service import BenefitsService
+                        from app.services.loyalty.loyalty_service import LoyaltyService
+
+                        await LoyaltyService.earn_points_for_appointment(
+                            db=db,
+                            organization_id=organization_id,
+                            appointment_id=detail.id,
+                        )
+                        await BenefitsService.process_referral_qualification_for_appointment(
+                            db=db,
+                            organization_id=organization_id,
+                            appointment_id=detail.id,
+                        )
             except Exception as exc:
                 logger.warning("Failed status-transition notification: %s", exc)
         return detail

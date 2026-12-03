@@ -120,6 +120,8 @@ async def get_dashboard_summary(
     Enforces tenant and branch security boundaries server-side.
     Zero mock or fake business data.
     """
+    from app.core.cache import cached_fetch
+
     # 1. Resolve Target Branch ID
     target_branch_uuid: Optional[uuid.UUID] = branch_id
     if not target_branch_uuid and x_branch_id:
@@ -128,129 +130,117 @@ async def get_dashboard_summary(
         except ValueError:
             target_branch_uuid = None
 
-    # 2. Query Organization Info
-    org_stmt = select(Organization).where(Organization.id == current_user.organization_id)
-    org = (await db.execute(org_stmt)).scalar_one_or_none()
-    org_name = org.name if org else "Salon360"
+    cache_key = f"dashboard:summary:{current_user.organization_id}:{target_branch_uuid or 'default'}"
 
-    # 3. Query Real Database Counts
-    # Branch count
-    branch_count_stmt = select(func.count(Branch.id)).where(
-        Branch.organization_id == current_user.organization_id,
-        Branch.deleted_at.is_(None),
-    )
-    total_branches = (await db.execute(branch_count_stmt)).scalar() or 0
+    async def _load() -> DashboardSummaryResponse:
+        # 2. Combined Single-Round-Trip Aggregate Query (Org Name + 6 KPI Counts)
+        org_id = current_user.organization_id
+        agg_stmt = select(
+            Organization.name.label("org_name"),
+            select(func.count(Branch.id))
+            .where(Branch.organization_id == org_id, Branch.deleted_at.is_(None))
+            .scalar_subquery()
+            .label("total_branches"),
+            select(func.count(Staff.id))
+            .where(Staff.organization_id == org_id, Staff.deleted_at.is_(None), Staff.is_active.is_(True))
+            .scalar_subquery()
+            .label("total_staff"),
+            select(func.count(AuditLog.id))
+            .where(AuditLog.organization_id == org_id)
+            .scalar_subquery()
+            .label("audit_count"),
+            select(func.count(ServiceCategory.id))
+            .where(ServiceCategory.organization_id == org_id, ServiceCategory.is_active.is_(True))
+            .scalar_subquery()
+            .label("categories_count"),
+            select(func.count(Service.id))
+            .where(Service.organization_id == org_id, Service.deleted_at.is_(None), Service.is_active.is_(True))
+            .scalar_subquery()
+            .label("active_services_count"),
+            select(func.count(Customer.id))
+            .where(Customer.organization_id == org_id, Customer.deleted_at.is_(None))
+            .scalar_subquery()
+            .label("total_customers"),
+        ).where(Organization.id == org_id)
 
-    # Staff workforce count
-    staff_count_stmt = select(func.count(Staff.id)).where(
-        Staff.organization_id == current_user.organization_id,
-        Staff.deleted_at.is_(None),
-        Staff.is_active.is_(True),
-    )
-    total_staff = (await db.execute(staff_count_stmt)).scalar() or 0
+        agg_row = (await db.execute(agg_stmt)).first()
+        org_name = (agg_row.org_name if agg_row else None) or "Salon360"
+        total_branches = int((agg_row.total_branches if agg_row else 0) or 0)
+        total_staff = int((agg_row.total_staff if agg_row else 0) or 0)
+        audit_count = int((agg_row.audit_count if agg_row else 0) or 0)
+        categories_count = int((agg_row.categories_count if agg_row else 0) or 0)
+        active_services_count = int((agg_row.active_services_count if agg_row else 0) or 0)
+        total_customers = int((agg_row.total_customers if agg_row else 0) or 0)
 
-    # Audit log count
-    audit_count_stmt = select(func.count(AuditLog.id)).where(
-        AuditLog.organization_id == current_user.organization_id
-    )
-    audit_count = (await db.execute(audit_count_stmt)).scalar() or 0
+        # 3. Resolve Active Branch Context in single joined query
+        from sqlalchemy.orm import joinedload
 
-    # Service & Category counts
-    cat_count_stmt = select(func.count(ServiceCategory.id)).where(
-        ServiceCategory.organization_id == current_user.organization_id,
-        ServiceCategory.is_active.is_(True),
-    )
-    categories_count = (await db.execute(cat_count_stmt)).scalar() or 0
-
-    srv_count_stmt = select(func.count(Service.id)).where(
-        Service.organization_id == current_user.organization_id,
-        Service.deleted_at.is_(None),
-        Service.is_active.is_(True),
-    )
-    active_services_count = (await db.execute(srv_count_stmt)).scalar() or 0
-
-    # Total customers count
-    cust_count_stmt = select(func.count(Customer.id)).where(
-        Customer.organization_id == current_user.organization_id,
-        Customer.deleted_at.is_(None),
-    )
-    total_customers = (await db.execute(cust_count_stmt)).scalar() or 0
-
-    # 4. Resolve Active Branch Context
-    active_branch: Optional[Branch] = None
-    if target_branch_uuid:
-        # Verify access & existence
-        branch_stmt = (
-            select(Branch)
-            .where(
-                Branch.id == target_branch_uuid,
-                Branch.organization_id == current_user.organization_id,
-                Branch.deleted_at.is_(None),
+        active_branch: Optional[Branch] = None
+        if target_branch_uuid:
+            branch_stmt = (
+                select(Branch)
+                .where(
+                    Branch.id == target_branch_uuid,
+                    Branch.organization_id == org_id,
+                    Branch.deleted_at.is_(None),
+                )
+                .options(joinedload(Branch.hours), joinedload(Branch.closures))
             )
-            .options(
-                selectinload(Branch.hours),
-                selectinload(Branch.closures),
+            active_branch = (await db.execute(branch_stmt)).unique().scalar_one_or_none()
+
+        if not active_branch:
+            fallback_stmt = (
+                select(Branch)
+                .where(
+                    Branch.organization_id == org_id,
+                    Branch.deleted_at.is_(None),
+                )
+                .options(joinedload(Branch.hours), joinedload(Branch.closures))
+                .limit(1)
             )
+            active_branch = (await db.execute(fallback_stmt)).unique().scalar_one_or_none()
+
+        is_open_today = False
+        today_hours_str = "Not Configured"
+        closures_count = 0
+
+        if active_branch:
+            try:
+                tz = zoneinfo.ZoneInfo(active_branch.timezone)
+            except Exception:
+                tz = zoneinfo.ZoneInfo("UTC")
+
+            now_local = datetime.now(tz)
+            local_weekday = now_local.weekday()
+
+            today_hour_row = next((h for h in active_branch.hours if h.weekday == local_weekday), None)
+            if today_hour_row:
+                if today_hour_row.is_closed:
+                    is_open_today = False
+                    today_hours_str = "Closed All Day"
+                else:
+                    is_open_today = True
+                    today_hours_str = f"{today_hour_row.open_time.strftime('%I:%M %p')} - {today_hour_row.close_time.strftime('%I:%M %p')}"
+
+            closures_count = len(active_branch.closures)
+
+        return DashboardSummaryResponse(
+            organization_name=org_name,
+            organization_id=org_id,
+            active_branch_id=active_branch.id if active_branch else None,
+            active_branch_name=active_branch.name if active_branch else None,
+            active_branch_city=active_branch.city if active_branch else None,
+            active_branch_timezone=active_branch.timezone if active_branch else None,
+            active_branch_is_open_today=is_open_today,
+            active_branch_today_hours=today_hours_str,
+            total_branches_count=total_branches,
+            active_staff_count=total_staff,
+            scheduled_closures_count=closures_count,
+            audit_events_count=audit_count,
+            active_services_count=active_services_count,
+            categories_count=categories_count,
+            total_customers_count=total_customers,
+            modules=MODULE_ROADMAP,
         )
-        active_branch = (await db.execute(branch_stmt)).scalar_one_or_none()
 
-    # Fallback to first available branch if none selected or invalid
-    if not active_branch:
-        fallback_stmt = (
-            select(Branch)
-            .where(
-                Branch.organization_id == current_user.organization_id,
-                Branch.deleted_at.is_(None),
-            )
-            .options(
-                selectinload(Branch.hours),
-                selectinload(Branch.closures),
-            )
-            .limit(1)
-        )
-        active_branch = (await db.execute(fallback_stmt)).scalar_one_or_none()
-
-    # Determine branch today hours & open status
-    is_open_today = False
-    today_hours_str = "Not Configured"
-    closures_count = 0
-
-    if active_branch:
-        # Determine local weekday in branch timezone
-        try:
-            tz = zoneinfo.ZoneInfo(active_branch.timezone)
-        except Exception:
-            tz = zoneinfo.ZoneInfo("UTC")
-
-        now_local = datetime.now(tz)
-        local_weekday = now_local.weekday()  # 0=Monday, 6=Sunday
-
-        today_hour_row = next((h for h in active_branch.hours if h.weekday == local_weekday), None)
-        if today_hour_row:
-            if today_hour_row.is_closed:
-                is_open_today = False
-                today_hours_str = "Closed All Day"
-            else:
-                is_open_today = True
-                today_hours_str = f"{today_hour_row.open_time.strftime('%I:%M %p')} - {today_hour_row.close_time.strftime('%I:%M %p')}"
-
-        closures_count = len(active_branch.closures)
-
-    return DashboardSummaryResponse(
-        organization_name=org_name,
-        organization_id=current_user.organization_id,
-        active_branch_id=active_branch.id if active_branch else None,
-        active_branch_name=active_branch.name if active_branch else None,
-        active_branch_city=active_branch.city if active_branch else None,
-        active_branch_timezone=active_branch.timezone if active_branch else None,
-        active_branch_is_open_today=is_open_today,
-        active_branch_today_hours=today_hours_str,
-        total_branches_count=total_branches,
-        active_staff_count=total_staff,
-        scheduled_closures_count=closures_count,
-        audit_events_count=audit_count,
-        active_services_count=active_services_count,
-        categories_count=categories_count,
-        total_customers_count=total_customers,
-        modules=MODULE_ROADMAP,
-    )
+    return await cached_fetch(db, cache_key, 15.0, _load)

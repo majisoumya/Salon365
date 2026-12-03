@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import cached_fetch
 from app.core.errors import NotFoundError
 from app.db.session import get_db
 from app.models.tenancy import Branch
@@ -42,20 +43,34 @@ async def get_availability(
     salon opening hours, branch timezone, staff work shifts minus breaks, approved leave,
     existing bookings, and buffer times. Zero mocked or fabricated slots.
     """
-    branch_res = await db.execute(select(Branch).where(Branch.id == branch_id, Branch.is_active == True))
-    branch = branch_res.scalar_one_or_none()
-    if not branch:
-        raise NotFoundError(f"Active salon branch with ID '{branch_id}' not found.")
+    async def _get_branch_org():
+        branch_res = await db.execute(select(Branch).where(Branch.id == branch_id, Branch.is_active == True))
+        branch = branch_res.scalar_one_or_none()
+        if not branch:
+            raise NotFoundError(f"Active salon branch with ID '{branch_id}' not found.")
+        return branch.organization_id
 
-    return await AvailabilityService.get_day_availability(
-        db=db,
-        organization_id=branch.organization_id,
-        branch_id=branch_id,
-        service_id=service_id,
-        target_date=target_date,
-        staff_id=staff_id,
-        slot_interval_min=slot_interval_min,
-        min_notice_minutes=min_notice_minutes,
+    org_id = await cached_fetch(db, f"branch:org:{branch_id}", 60.0, _get_branch_org)
+
+    cache_key = (
+        f"availability:{branch_id}:{service_id}:{target_date.isoformat()}:"
+        f"{staff_id or 'any'}:{slot_interval_min}:{min_notice_minutes}"
+    )
+
+    return await cached_fetch(
+        db,
+        cache_key,
+        10.0,
+        lambda: AvailabilityService.get_day_availability(
+            db=db,
+            organization_id=org_id,
+            branch_id=branch_id,
+            service_id=service_id,
+            target_date=target_date,
+            staff_id=staff_id,
+            slot_interval_min=slot_interval_min,
+            min_notice_minutes=min_notice_minutes,
+        ),
     )
 
 

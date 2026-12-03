@@ -57,7 +57,33 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
 
   const refreshBranches = useCallback(async () => {
     if (!token) return;
-    setIsLoadingBranches(true);
+    const cacheKey = `salon360_admin_branches:${user?.organization_id || "default"}`;
+    let hydratedFromCache = false;
+    if (typeof window !== "undefined") {
+      try {
+        const raw = sessionStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { ts: number; data: Branch[] };
+          if (Date.now() - parsed.ts < 60_000 && Array.isArray(parsed.data)) {
+            setBranches(parsed.data);
+            const savedId = localStorage.getItem("salon360_active_branch_id");
+            if (savedId && parsed.data.some((b) => b.id === savedId)) {
+              setActiveBranchIdState(savedId);
+            } else if (parsed.data.length > 0) {
+              setActiveBranchIdState(parsed.data[0].id);
+            }
+            setIsLoadingBranches(false);
+            hydratedFromCache = true;
+          }
+        }
+      } catch {
+        // Ignore corrupt sessionStorage
+      }
+    }
+
+    if (!hydratedFromCache) {
+      setIsLoadingBranches(true);
+    }
     try {
       const res = await fetch(`${API_BASE_URL}/branches`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -65,6 +91,13 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
       if (res.ok) {
         const data: Branch[] = await res.json();
         setBranches(data);
+        if (typeof window !== "undefined") {
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data }));
+          } catch {
+            // Ignore quota errors
+          }
+        }
 
         // Restore saved branch or pick first available branch
         const savedBranchId = typeof window !== "undefined" ? localStorage.getItem("salon360_active_branch_id") : null;
@@ -82,7 +115,7 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoadingBranches(false);
     }
-  }, [token]);
+  }, [token, user?.organization_id]);
 
   useEffect(() => {
     if (user && token) {

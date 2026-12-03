@@ -30,6 +30,11 @@ import {
   Wallet,
 } from "lucide-react";
 import { CustomerCoupon, useCustomerAuth } from "@/lib/customer-auth-context";
+import {
+  fetchPublicBranchesCached,
+  fetchPublicCatalogCached,
+  fetchPublicStaffCached,
+} from "@/lib/public-data-cache";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -291,23 +296,20 @@ export default function CustomerBookingPage() {
           setAppliedPromoCode(cleanPromo);
         }
 
-        // Fetch active branches
-        const resBranches = await fetch(`${API_BASE_URL}/public/branches`);
-        if (resBranches.ok) {
-          const branchData: BranchOption[] = await resBranches.json();
-          setBranches(branchData);
-          if (branchData.length > 0) {
-            const matchedBranch =
-              (requestedBranchId && branchData.find((b) => b.id === requestedBranchId)) ||
-              (initialBranchSlug &&
-                branchData.find(
-                  (b) =>
-                    b.public_slug?.toLowerCase() === initialBranchSlug.toLowerCase() ||
-                    b.code?.toLowerCase() === initialBranchSlug.toLowerCase()
-                )) ||
-              branchData[0];
-            setSelectedBranchId(matchedBranch.id);
-          }
+        // Fetch active branches (deduplicated SWR cache shared with landing page)
+        const branchData = await fetchPublicBranchesCached<BranchOption[]>();
+        setBranches(branchData);
+        if (branchData.length > 0) {
+          const matchedBranch =
+            (requestedBranchId && branchData.find((b) => b.id === requestedBranchId)) ||
+            (initialBranchSlug &&
+              branchData.find(
+                (b) =>
+                  b.public_slug?.toLowerCase() === initialBranchSlug.toLowerCase() ||
+                  b.code?.toLowerCase() === initialBranchSlug.toLowerCase()
+              )) ||
+            branchData[0];
+          setSelectedBranchId(matchedBranch.id);
         }
 
         // Set default date to today or tomorrow
@@ -329,26 +331,30 @@ export default function CustomerBookingPage() {
 
     async function loadBranchCatalog() {
       try {
-        // Load catalog for this branch
-        const resCat = await fetch(`${API_BASE_URL}/public/branches/${selectedBranchId}/catalog`);
-        if (resCat.ok) {
-          const catData = await resCat.json();
+        // Load catalog & bookable staff in parallel via shared SWR cache
+        const [catData, staffData] = await Promise.all([
+          fetchPublicCatalogCached<any>(selectedBranchId).catch(() => null),
+          fetchPublicStaffCached<StaffOption[]>(selectedBranchId).catch(() => []),
+        ]);
+
+        if (catData) {
           const parsedCategories: { id: string; name: string }[] = [];
           const allServices: ServiceItem[] = [];
 
           if (catData.categories) {
             catData.categories.forEach((c: any) => {
-              parsedCategories.push({ id: c.id, name: c.name });
+              const catId = c.category_id || c.id;
+              parsedCategories.push({ id: catId, name: c.name });
               if (c.services) {
                 c.services.forEach((s: any) => {
                   allServices.push({
                     id: s.service_id,
                     name: s.name,
                     description: s.description,
-                    category_id: c.id,
+                    category_id: catId,
                     category_name: c.name,
                     duration_min: s.duration_min,
-                    base_price: s.price,
+                    base_price: String(s.base_price ?? s.price ?? "0.00"),
                     advance_type: s.advance_type || "none",
                     advance_value: s.advance_value || "0.00",
                   });
@@ -367,10 +373,7 @@ export default function CustomerBookingPage() {
           }
         }
 
-        // Load bookable staff for this branch
-        const resStaff = await fetch(`${API_BASE_URL}/public/branches/${selectedBranchId}/staff`);
-        if (resStaff.ok) {
-          const staffData = await resStaff.json();
+        if (Array.isArray(staffData)) {
           setStaffList(staffData);
         }
       } catch (err) {

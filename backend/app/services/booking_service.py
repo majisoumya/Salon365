@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import commit_and_invalidate
 from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError, SlotUnavailableError
 from app.db.base import generate_uuid
@@ -256,7 +257,7 @@ class BookingService:
             )
         db.add(hold_service)
         try:
-            await db.commit()
+            await commit_and_invalidate(db, "availability:", "dashboard:")
             await db.refresh(hold_service)
         except IntegrityError as exc:
             await db.rollback()
@@ -311,7 +312,7 @@ class BookingService:
         hold = res.scalar_one_or_none()
         if hold:
             hold.status = "cancelled"
-            await db.commit()
+            await commit_and_invalidate(db, "availability:", "dashboard:")
             return True
         return False
 
@@ -558,7 +559,7 @@ class BookingService:
 
         # 6. Commit with Concurrency Exception Handling
         try:
-            await db.commit()
+            await commit_and_invalidate(db, "availability:", "dashboard:")
         except IntegrityError as exc:
             await db.rollback()
             err_str = str(exc).lower()
@@ -669,7 +670,7 @@ class BookingService:
         db.add(history)
 
         try:
-            await db.commit()
+            await commit_and_invalidate(db, "availability:", "dashboard:")
         except IntegrityError as exc:
             await db.rollback()
             err_str = str(exc).lower()
@@ -787,7 +788,7 @@ class BookingService:
         )
         db.add(history)
 
-        await db.commit()
+        await commit_and_invalidate(db, "availability:", "dashboard:")
 
         detail = await BookingService.get_appointment(
             db=db, organization_id=organization_id, appointment_id=appointment.id

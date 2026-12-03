@@ -408,24 +408,29 @@ async def clone_branch_settings(
 async def list_public_branches(
     db: AsyncSession = Depends(get_db),
 ):
-    """Returns active branches for public customer browsing and booking."""
-    # Dummy user summary with org-wide role to fetch active branches
-    dummy_user = UserSummary(
-        id=uuid.uuid4(),
-        email="public@guest.com",
-        full_name="Public Guest",
-        organization_id=uuid.uuid4(),
-        is_active=True,
-        roles=[],
-        permissions=["*"],
-    )
-    # Fetch from all active organizations
-    from app.models.tenancy import Organization
+    """Returns active branches for public customer browsing and booking (TTL cached)."""
     from sqlalchemy import select
-    org_res = await db.execute(select(Organization).limit(1))
-    org = org_res.scalar_one_or_none()
-    if not org:
-        return []
+    from sqlalchemy.orm import joinedload
+    from app.core.cache import cached_fetch
+    from app.models.tenancy import Branch, Organization
 
-    branches = await BranchService.list_branches(db, org.id, dummy_user)
-    return [_branch_to_read(b) for b in branches if b.is_active]
+    async def _load():
+        org_res = await db.execute(select(Organization.id).limit(1))
+        org_id = org_res.scalar_one_or_none()
+        if not org_id:
+            return []
+
+        res = await db.execute(
+            select(Branch)
+            .where(
+                Branch.organization_id == org_id,
+                Branch.deleted_at.is_(None),
+                Branch.is_active.is_(True),
+            )
+            .options(joinedload(Branch.hours), joinedload(Branch.closures))
+            .order_by(Branch.name.asc())
+        )
+        branches = res.unique().scalars().all()
+        return [_branch_to_read(b) for b in branches]
+
+    return await cached_fetch(db, "public:branches", 60.0, _load)

@@ -247,15 +247,19 @@ def _build_tracking_steps(
 
 
 async def _serialize_booking(
-    db: AsyncSession, appt: Appointment
+    db: AsyncSession,
+    appt: Appointment,
+    latest_pay: Optional[Payment] = None,
+    preload_payment: bool = False,
 ) -> CustomerBookingRecord:
-    pay_res = await db.execute(
-        select(Payment)
-        .where(Payment.appointment_id == appt.id)
-        .order_by(desc(Payment.created_at))
-        .limit(1)
-    )
-    latest_pay = pay_res.scalar_one_or_none()
+    if not preload_payment:
+        pay_res = await db.execute(
+            select(Payment)
+            .where(Payment.appointment_id == appt.id)
+            .order_by(desc(Payment.created_at))
+            .limit(1)
+        )
+        latest_pay = pay_res.scalar_one_or_none()
 
     history_rows = sorted(
         list(appt.status_history or []), key=lambda h: h.created_at
@@ -669,7 +673,27 @@ async def list_customer_bookings(
         .limit(limit)
     )
     appointments = res.scalars().all()
-    return [await _serialize_booking(db, appt) for appt in appointments]
+    if not appointments:
+        return []
+
+    # Batch load latest payment per appointment in 1 query (eliminates N+1 round-trips)
+    appt_ids = [a.id for a in appointments]
+    pay_rows = (
+        await db.execute(
+            select(Payment)
+            .where(Payment.appointment_id.in_(appt_ids))
+            .order_by(desc(Payment.created_at))
+        )
+    ).scalars().all()
+    latest_pay_map: Dict[uuid.UUID, Payment] = {}
+    for p in pay_rows:
+        if p.appointment_id and p.appointment_id not in latest_pay_map:
+            latest_pay_map[p.appointment_id] = p
+
+    return [
+        await _serialize_booking(db, appt, latest_pay=latest_pay_map.get(appt.id), preload_payment=True)
+        for appt in appointments
+    ]
 
 
 @router.get("/bookings/{appointment_id}", response_model=CustomerBookingRecord)

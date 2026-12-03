@@ -229,18 +229,75 @@ class AvailabilityService:
             for s in eligible_staff_list
         ]
 
-        # 6. Calculate Free Intervals & Slots Per Staff
+        # 6. Calculate Free Intervals & Slots Per Staff (batched when >1 stylist to eliminate N+1 RTTs)
         candidate_slots: List[AvailabilitySlot] = []
+        batched_schedules: dict = {}
+        batched_leaves: dict = {}
+        batched_booked: dict = {}
+        batched_staff_srv: dict = {}
+        use_batch = len(eligible_staff_list) > 1
+        if use_batch:
+            staff_ids = [s.id for s in eligible_staff_list]
+            all_scheds = (
+                await db.execute(
+                    select(StaffSchedule).where(
+                        StaffSchedule.staff_id.in_(staff_ids),
+                        StaffSchedule.weekday == weekday,
+                    )
+                )
+            ).scalars().all()
+            for row in all_scheds:
+                batched_schedules.setdefault(row.staff_id, []).append(row)
+
+            all_leaves = (
+                await db.execute(
+                    select(StaffLeave).where(
+                        StaffLeave.staff_id.in_(staff_ids),
+                        StaffLeave.status == "approved",
+                        StaffLeave.start_time <= utc_day_end,
+                        StaffLeave.end_time >= utc_day_start,
+                    )
+                )
+            ).scalars().all()
+            for row in all_leaves:
+                batched_leaves.setdefault(row.staff_id, []).append(row)
+
+            all_booked = (
+                await db.execute(
+                    select(AppointmentService).where(
+                        AppointmentService.staff_id.in_(staff_ids),
+                        AppointmentService.status.in_(["held", "booked", "in_service"]),
+                        AppointmentService.starts_at <= utc_day_end,
+                        AppointmentService.ends_at >= utc_day_start,
+                    )
+                )
+            ).scalars().all()
+            for row in all_booked:
+                batched_booked.setdefault(row.staff_id, []).append(row)
+
+            all_ss = (
+                await db.execute(
+                    select(StaffService).where(
+                        StaffService.staff_id.in_(staff_ids),
+                        StaffService.branch_service_id == branch_service.id,
+                    )
+                )
+            ).scalars().all()
+            for row in all_ss:
+                batched_staff_srv[row.staff_id] = row
 
         for st in eligible_staff_list:
             # Check staff schedule for this weekday
-            sched_res = await db.execute(
-                select(StaffSchedule).where(
-                    StaffSchedule.staff_id == st.id,
-                    StaffSchedule.weekday == weekday,
+            if use_batch:
+                schedules = batched_schedules.get(st.id, [])
+            else:
+                sched_res = await db.execute(
+                    select(StaffSchedule).where(
+                        StaffSchedule.staff_id == st.id,
+                        StaffSchedule.weekday == weekday,
+                    )
                 )
-            )
-            schedules = sched_res.scalars().all()
+                schedules = sched_res.scalars().all()
 
             work_shifts = [s for s in schedules if s.kind == "work"]
             break_intervals = [s for s in schedules if s.kind == "break"]
@@ -267,31 +324,36 @@ class AvailabilityService:
                 free_intervals = subtract_interval(free_intervals, (b_start, b_end))
 
             # Subtract staff approved leave
-            leave_res = await db.execute(
-                select(StaffLeave).where(
-                    StaffLeave.staff_id == st.id,
-                    StaffLeave.status == "approved",
-                    StaffLeave.start_time <= utc_day_end,
-                    StaffLeave.end_time >= utc_day_start,
+            if use_batch:
+                leaves = batched_leaves.get(st.id, [])
+            else:
+                leave_res = await db.execute(
+                    select(StaffLeave).where(
+                        StaffLeave.staff_id == st.id,
+                        StaffLeave.status == "approved",
+                        StaffLeave.start_time <= utc_day_end,
+                        StaffLeave.end_time >= utc_day_start,
+                    )
                 )
-            )
-            leaves = leave_res.scalars().all()
+                leaves = leave_res.scalars().all()
             for l in leaves:
                 l_start = l.start_time.replace(tzinfo=timezone.utc) if l.start_time.tzinfo is None else l.start_time
                 l_end = l.end_time.replace(tzinfo=timezone.utc) if l.end_time.tzinfo is None else l.end_time
                 free_intervals = subtract_interval(free_intervals, (l_start, l_end))
 
             # Subtract existing bookings & active holds
-            # Query appointment_services overlapping this day
-            app_services_res = await db.execute(
-                select(AppointmentService).where(
-                    AppointmentService.staff_id == st.id,
-                    AppointmentService.status.in_(["held", "booked", "in_service"]),
-                    AppointmentService.starts_at <= utc_day_end,
-                    AppointmentService.ends_at >= utc_day_start,
+            if use_batch:
+                booked_services = batched_booked.get(st.id, [])
+            else:
+                app_services_res = await db.execute(
+                    select(AppointmentService).where(
+                        AppointmentService.staff_id == st.id,
+                        AppointmentService.status.in_(["held", "booked", "in_service"]),
+                        AppointmentService.starts_at <= utc_day_end,
+                        AppointmentService.ends_at >= utc_day_start,
+                    )
                 )
-            )
-            booked_services = app_services_res.scalars().all()
+                booked_services = app_services_res.scalars().all()
 
             for bs in booked_services:
                 # If held slot is expired, ignore it
@@ -308,13 +370,16 @@ class AvailabilityService:
                 )
 
             # Staff-specific duration override if configured
-            staff_srv_res = await db.execute(
-                select(StaffService).where(
-                    StaffService.staff_id == st.id,
-                    StaffService.branch_service_id == branch_service.id,
+            if use_batch:
+                staff_srv = batched_staff_srv.get(st.id)
+            else:
+                staff_srv_res = await db.execute(
+                    select(StaffService).where(
+                        StaffService.staff_id == st.id,
+                        StaffService.branch_service_id == branch_service.id,
+                    )
                 )
-            )
-            staff_srv = staff_srv_res.scalar_one_or_none()
+                staff_srv = staff_srv_res.scalar_one_or_none()
             duration_min = (
                 staff_srv.duration_override_min
                 if (staff_srv and staff_srv.duration_override_min)

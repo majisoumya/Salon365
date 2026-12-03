@@ -20,6 +20,11 @@ import {
   Wallet,
 } from "lucide-react";
 import { CustomerCoupon, useCustomerAuth } from "@/lib/customer-auth-context";
+import {
+  fetchPublicBranchesCached,
+  fetchPublicCatalogCached,
+  fetchPublicStaffCached,
+} from "@/lib/public-data-cache";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
@@ -166,9 +171,7 @@ export default function CustomerLandingPage() {
     async function fetchBranches() {
       setIsLoadingBranches(true);
       try {
-        const res = await fetch(`${API_BASE_URL}/public/branches`);
-        if (!res.ok) throw new Error("Unable to fetch salon locations right now.");
-        const data: PublicBranch[] = await res.json();
+        const data: PublicBranch[] = await fetchPublicBranchesCached<PublicBranch[]>();
         if (!active) return;
         setBranches(data);
         if (data.length > 0) {
@@ -196,21 +199,21 @@ export default function CustomerLandingPage() {
       setIsLoadingCatalog(true);
       setCatalogError(null);
       try {
-        const [catRes, staffRes] = await Promise.all([
-          fetch(`${API_BASE_URL}/public/branches/${selectedBranchId}/catalog`),
-          fetch(`${API_BASE_URL}/public/branches/${selectedBranchId}/staff`),
+        const [catJson, staffJson] = await Promise.all([
+          fetchPublicCatalogCached<any>(selectedBranchId).catch(() => null),
+          fetchPublicStaffCached<PublicStaff[]>(selectedBranchId).catch(() => []),
         ]);
 
         if (!active) return;
 
-        if (catRes.ok) {
-          const catJson = await catRes.json();
+        if (catJson) {
           const parsedCategories: CatalogCategory[] = [];
           const parsedServices: CatalogService[] = [];
           if (Array.isArray(catJson.categories)) {
             for (const c of catJson.categories) {
+              const catId = c.category_id || c.id;
               parsedCategories.push({
-                id: c.id,
+                id: catId,
                 name: c.name,
                 description: c.description,
               });
@@ -220,10 +223,10 @@ export default function CustomerLandingPage() {
                     service_id: s.service_id,
                     name: s.name,
                     description: s.description,
-                    category_id: c.id,
+                    category_id: catId,
                     category_name: c.name,
                     duration_min: Number(s.duration_min || 30),
-                    price: String(s.price ?? "0.00"),
+                    price: String(s.base_price ?? s.price ?? "0.00"),
                     advance_type: s.advance_type,
                     advance_value: s.advance_value,
                   });
@@ -238,8 +241,7 @@ export default function CustomerLandingPage() {
           setCatalogError("Could not load services for this branch.");
         }
 
-        if (staffRes.ok) {
-          const staffJson: PublicStaff[] = await staffRes.json();
+        if (Array.isArray(staffJson)) {
           setStaffMembers(staffJson);
         }
       } catch {

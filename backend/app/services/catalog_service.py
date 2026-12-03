@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import commit_and_invalidate
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.catalog import BranchService, Service, ServiceCategory, ServicePrice
@@ -143,7 +144,7 @@ class CatalogService:
                 after_state={"name": category.name, "icon": category.icon},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
         await db.refresh(category)
 
         return CategoryResponse(
@@ -208,7 +209,7 @@ class CatalogService:
                 after_state={"name": category.name, "is_active": category.is_active},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
         await db.refresh(category)
 
         # Count services
@@ -262,7 +263,7 @@ class CatalogService:
                 after_state={"name": category.name},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
 
     # =========================================================================
     # SERVICES
@@ -465,7 +466,7 @@ class CatalogService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
         await db.refresh(service)
 
         return ServiceResponse(
@@ -559,7 +560,7 @@ class CatalogService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
         await db.refresh(service)
 
         cat_name = service.category.name if service.category else None
@@ -619,7 +620,7 @@ class CatalogService:
                 after_state={"name": service.name, "soft_deleted": True},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
 
     # =========================================================================
     # BRANCH SERVICES CONFIGURATION
@@ -765,7 +766,7 @@ class CatalogService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
         await db.refresh(bs)
 
         cat_name = service.category.name if service.category else None
@@ -849,7 +850,7 @@ class CatalogService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
         await db.refresh(sp)
         return ServicePriceResponse.model_validate(sp)
 
@@ -863,110 +864,113 @@ class CatalogService:
         branch_identifier: str,
     ) -> PublicBranchCatalogResponse:
         """
-        Public endpoint for WhatsApp Receptionist AI and Online Booking.
+        Public endpoint for WhatsApp Receptionist AI and Online Booking (60s TTL cached).
         Resolves branch by UUID or slug, and returns organized active categories
         and services with pricing, durations, buffer times, and advance rules.
         """
-        # Attempt UUID match or slug match
-        is_uuid = False
-        parsed_uuid = None
-        try:
-            parsed_uuid = uuid.UUID(branch_identifier)
-            is_uuid = True
-        except ValueError:
-            pass
+        from app.core.cache import cached_fetch
 
-        b_stmt = (
-            select(Branch, Organization)
-            .join(Organization, Organization.id == Branch.organization_id)
-            .where(
-                (Branch.id == parsed_uuid) if is_uuid else (Branch.slug == branch_identifier),
-                Branch.deleted_at.is_(None),
-                Branch.is_active.is_(True),
+        async def _load() -> PublicBranchCatalogResponse:
+            is_uuid = False
+            parsed_uuid = None
+            try:
+                parsed_uuid = uuid.UUID(branch_identifier)
+                is_uuid = True
+            except ValueError:
+                pass
+
+            b_stmt = (
+                select(Branch, Organization)
+                .join(Organization, Organization.id == Branch.organization_id)
+                .where(
+                    (Branch.id == parsed_uuid) if is_uuid else (Branch.slug == branch_identifier),
+                    Branch.deleted_at.is_(None),
+                    Branch.is_active.is_(True),
+                )
             )
-        )
-        b_res = await db.execute(b_stmt)
-        row = b_res.first()
-        if not row:
-            raise AppException(status_code=404, message="Branch not found or inactive")
+            b_res = await db.execute(b_stmt)
+            row = b_res.first()
+            if not row:
+                raise AppException(status_code=404, message="Branch not found or inactive")
 
-        branch, org = row
+            branch, org = row
 
-        # Fetch active branch services joined with master services and categories
-        stmt = (
-            select(
-                BranchService,
-                Service,
-                ServiceCategory,
-            )
-            .join(Service, Service.id == BranchService.service_id)
-            .outerjoin(ServiceCategory, ServiceCategory.id == Service.category_id)
-            .where(
-                BranchService.branch_id == branch.id,
-                BranchService.is_active.is_(True),
-                Service.is_active.is_(True),
-                Service.deleted_at.is_(None),
-            )
-            .order_by(
-                func.coalesce(ServiceCategory.sort_order, 999).asc(),
-                Service.sort_order.asc(),
-                Service.name.asc(),
-            )
-        )
-
-        result = await db.execute(stmt)
-        cat_map: Dict[uuid.UUID, Dict] = {}
-        uncategorized_items: List[PublicServiceItem] = []
-        total_services = 0
-
-        for bs, srv, cat in result.all():
-            total_services += 1
-            item = PublicServiceItem(
-                service_id=srv.id,
-                branch_service_id=bs.id,
-                name=srv.name,
-                description=srv.description,
-                duration_min=bs.duration_min,
-                total_duration_min=bs.duration_min + bs.buffer_after_min,
-                base_price=bs.base_price,
-                advance_type=bs.advance_type,
-                advance_value=bs.advance_value,
-                requires_patch_test=srv.requires_patch_test,
-                repeat_interval_days=srv.repeat_interval_days,
-                image_urls=srv.image_urls or [],
-                category_id=cat.id if cat else None,
-                category_name=cat.name if cat else "General",
-            )
-
-            if cat:
-                if cat.id not in cat_map:
-                    cat_map[cat.id] = {
-                        "category_id": cat.id,
-                        "name": cat.name,
-                        "icon": cat.icon,
-                        "description": cat.description,
-                        "services": [],
-                    }
-                cat_map[cat.id]["services"].append(item)
-            else:
-                uncategorized_items.append(item)
-
-        categories_list = [PublicCategoryCatalog(**c) for c in cat_map.values()]
-        if uncategorized_items:
-            categories_list.append(
-                PublicCategoryCatalog(
-                    category_id=uuid.UUID("00000000-0000-0000-0000-000000000000"),
-                    name="General Services",
-                    icon="Sparkles",
-                    description="Standard salon treatments",
-                    services=uncategorized_items,
+            stmt = (
+                select(
+                    BranchService,
+                    Service,
+                    ServiceCategory,
+                )
+                .join(Service, Service.id == BranchService.service_id)
+                .outerjoin(ServiceCategory, ServiceCategory.id == Service.category_id)
+                .where(
+                    BranchService.branch_id == branch.id,
+                    BranchService.is_active.is_(True),
+                    Service.is_active.is_(True),
+                    Service.deleted_at.is_(None),
+                )
+                .order_by(
+                    func.coalesce(ServiceCategory.sort_order, 999).asc(),
+                    Service.sort_order.asc(),
+                    Service.name.asc(),
                 )
             )
 
-        return PublicBranchCatalogResponse(
-            branch_id=branch.id,
-            branch_name=branch.name,
-            currency=org.currency,
-            total_services=total_services,
-            categories=categories_list,
-        )
+            result = await db.execute(stmt)
+            cat_map: Dict[uuid.UUID, Dict] = {}
+            uncategorized_items: List[PublicServiceItem] = []
+            total_services = 0
+
+            for bs, srv, cat in result.all():
+                total_services += 1
+                item = PublicServiceItem(
+                    service_id=srv.id,
+                    branch_service_id=bs.id,
+                    name=srv.name,
+                    description=srv.description,
+                    duration_min=bs.duration_min,
+                    total_duration_min=bs.duration_min + bs.buffer_after_min,
+                    base_price=bs.base_price,
+                    advance_type=bs.advance_type,
+                    advance_value=bs.advance_value,
+                    requires_patch_test=srv.requires_patch_test,
+                    repeat_interval_days=srv.repeat_interval_days,
+                    image_urls=srv.image_urls or [],
+                    category_id=cat.id if cat else None,
+                    category_name=cat.name if cat else "General",
+                )
+
+                if cat:
+                    if cat.id not in cat_map:
+                        cat_map[cat.id] = {
+                            "category_id": cat.id,
+                            "name": cat.name,
+                            "icon": cat.icon,
+                            "description": cat.description,
+                            "services": [],
+                        }
+                    cat_map[cat.id]["services"].append(item)
+                else:
+                    uncategorized_items.append(item)
+
+            categories_list = [PublicCategoryCatalog(**c) for c in cat_map.values()]
+            if uncategorized_items:
+                categories_list.append(
+                    PublicCategoryCatalog(
+                        category_id=uuid.UUID("00000000-0000-0000-0000-000000000000"),
+                        name="General Services",
+                        icon="Sparkles",
+                        description="Standard salon treatments",
+                        services=uncategorized_items,
+                    )
+                )
+
+            return PublicBranchCatalogResponse(
+                branch_id=branch.id,
+                branch_name=branch.name,
+                currency=org.currency,
+                total_services=total_services,
+                categories=categories_list,
+            )
+
+        return await cached_fetch(db, f"public:catalog:{branch_identifier}", 60.0, _load)

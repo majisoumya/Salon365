@@ -298,7 +298,7 @@ async def test_customer_profile_avatar_validation_and_booking_tracking_scope():
         # Bookings list includes tracking steps & wallet_applied breakdown
         mock_db.execute.side_effect = [
             _scalars_res([appt]),
-            _scalar_res(None),  # latest payment
+            _scalars_res([]),  # batch latest payments
         ]
         res_bookings = await client.get("/api/v1/public/customer/bookings")
         assert res_bookings.status_code == 200

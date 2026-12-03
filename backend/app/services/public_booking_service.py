@@ -430,6 +430,9 @@ class PublicBookingService:
         # 6. Commit with Concurrency Conflict Handling
         try:
             await db.commit()
+            from app.core.cache import app_cache
+            app_cache.invalidate_prefix("availability:")
+            app_cache.invalidate_prefix("dashboard:")
         except IntegrityError as exc:
             await db.rollback()
             err_str = str(exc).lower()

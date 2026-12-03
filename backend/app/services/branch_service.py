@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import commit_and_invalidate
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.settings import BusinessSetting
@@ -183,7 +184,7 @@ class BranchService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
         return await BranchService.get_branch(db, new_branch.id, organization_id)
 
     @staticmethod
@@ -247,7 +248,7 @@ class BranchService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
         return await BranchService.get_branch(db, branch_id, organization_id)
 
     @staticmethod
@@ -313,7 +314,7 @@ class BranchService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
         return new_hours_records
 
     @staticmethod
@@ -357,7 +358,7 @@ class BranchService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
         return closure
 
     @staticmethod
@@ -402,7 +403,7 @@ class BranchService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
 
     @staticmethod
     async def clone_branch_settings(
@@ -476,4 +477,4 @@ class BranchService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")

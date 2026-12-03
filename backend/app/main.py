@@ -1,5 +1,6 @@
 """FastAPI Application Factory for Salon360."""
 
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -7,6 +8,7 @@ from typing import AsyncGenerator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.v1.health import router as root_health_router
@@ -14,6 +16,7 @@ from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.errors import AppException, app_exception_handler, generic_exception_handler
 from app.core.logging import setup_logging
+from app.db.session import check_db_connection
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
@@ -38,6 +41,9 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        # Pre-warm PostgreSQL connection pool to avoid cold TLS/pooler latency on first user hit
+        await check_db_connection()
     yield
 
 
@@ -55,6 +61,7 @@ def create_app() -> FastAPI:
     )
 
     # Middleware
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         CORSMiddleware,

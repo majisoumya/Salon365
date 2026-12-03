@@ -266,24 +266,31 @@ class AuthService:
         if token_record and token_record.revoked_at is None:
             token_record.revoked_at = now
             await db.commit()
+            from app.core.cache import app_cache
+            app_cache.delete(f"auth:profile:{token_record.user_id}")
 
     @staticmethod
     async def get_user_profile(db: AsyncSession, user_id: uuid.UUID) -> UserSummary:
-        """Fetches complete user profile with resolved roles and permissions."""
-        stmt = (
-            select(User)
-            .where(User.id == user_id)
-            .options(
-                selectinload(User.branch_roles)
-                .joinedload(UserBranchRole.role)
-                .selectinload(Role.permissions)
+        """Fetches complete user profile with resolved roles and permissions (30s TTL cached)."""
+        from app.core.cache import cached_fetch
+
+        async def _load() -> UserSummary:
+            stmt = (
+                select(User)
+                .where(User.id == user_id)
+                .options(
+                    selectinload(User.branch_roles)
+                    .joinedload(UserBranchRole.role)
+                    .selectinload(Role.permissions)
+                )
             )
-        )
-        res = await db.execute(stmt)
-        user = res.scalar_one_or_none()
-        if not user or not user.is_active or user.deleted_at is not None:
-            raise AppException(code="USER_NOT_FOUND", message="User not found or inactive.", status_code=404)
-        return AuthService._build_user_summary(user)
+            res = await db.execute(stmt)
+            user = res.scalar_one_or_none()
+            if not user or not user.is_active or user.deleted_at is not None:
+                raise AppException(code="USER_NOT_FOUND", message="User not found or inactive.", status_code=404)
+            return AuthService._build_user_summary(user)
+
+        return await cached_fetch(db, f"auth:profile:{user_id}", 30.0, _load)
 
     @staticmethod
     def _build_user_summary(user: User) -> UserSummary:

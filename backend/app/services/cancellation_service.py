@@ -18,6 +18,7 @@ from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import commit_and_invalidate
 from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
@@ -538,7 +539,7 @@ class CancellationService:
             updated_at=now_utc,
         )
         db.add(record)
-        await db.commit()
+        await commit_and_invalidate(db, "availability:", "dashboard:")
         await db.refresh(record)
 
         if isinstance(db, AsyncSession):

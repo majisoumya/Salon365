@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import commit_and_invalidate
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.catalog import BranchService, Service, ServiceCategory
@@ -327,7 +328,7 @@ class StaffManagementService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
         await db.refresh(staff)
 
         return StaffSummaryResponse(
@@ -428,7 +429,7 @@ class StaffManagementService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
         await db.refresh(staff)
 
         b_name = staff.branch.name if staff.branch else None
@@ -497,7 +498,7 @@ class StaffManagementService:
                 after_state={"display_name": staff.display_name, "soft_deleted": True},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
 
     # =========================================================================
     # RECURRING SCHEDULES & BREAKS
@@ -583,7 +584,7 @@ class StaffManagementService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
 
         # Query back saved
         res_sched = await db.execute(
@@ -677,7 +678,7 @@ class StaffManagementService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
         await db.refresh(leave_rec)
 
         return StaffLeaveResponse.model_validate(leave_rec)
@@ -742,7 +743,7 @@ class StaffManagementService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
         await db.refresh(leave_rec)
         return StaffLeaveResponse.model_validate(leave_rec)
 
@@ -817,7 +818,7 @@ class StaffManagementService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
 
         # Fetch and return formatted list
         return await StaffManagementService.list_assigned_services(
@@ -876,54 +877,64 @@ class StaffManagementService:
         branch_service_id: Optional[uuid.UUID] = None,
     ) -> List[PublicStaffItem]:
         """
-        Public endpoint for WhatsApp Receptionist bot and customer booking webview.
+        Public endpoint for WhatsApp Receptionist bot and customer booking webview (60s TTL cached).
         Resolves branch by UUID or slug, and returns active, bookable staff members,
         optionally filtered by service capability.
         """
-        is_uuid = False
-        parsed_uuid = None
-        try:
-            parsed_uuid = uuid.UUID(branch_identifier)
-            is_uuid = True
-        except ValueError:
-            pass
+        from app.core.cache import cached_fetch
 
-        b_stmt = select(Branch).where(
-            (Branch.id == parsed_uuid) if is_uuid else (Branch.slug == branch_identifier),
-            Branch.deleted_at.is_(None),
-            Branch.is_active.is_(True),
-        )
-        branch = (await db.execute(b_stmt)).scalar_one_or_none()
-        if not branch:
-            raise AppException(status_code=404, message="Branch not found or inactive")
+        async def _load() -> List[PublicStaffItem]:
+            is_uuid = False
+            parsed_uuid = None
+            try:
+                parsed_uuid = uuid.UUID(branch_identifier)
+                is_uuid = True
+            except ValueError:
+                pass
 
-        stmt = (
-            select(Staff)
-            .options(selectinload(Staff.staff_services))
-            .where(
-                Staff.branch_id == branch.id,
-                Staff.is_active.is_(True),
-                Staff.is_bookable.is_(True),
-                Staff.deleted_at.is_(None),
+            b_stmt = select(Branch).where(
+                (Branch.id == parsed_uuid) if is_uuid else (Branch.slug == branch_identifier),
+                Branch.deleted_at.is_(None),
+                Branch.is_active.is_(True),
             )
-            .order_by(Staff.display_name.asc())
-        )
-        result = await db.execute(stmt)
-        staff_list = result.scalars().all()
+            branch = (await db.execute(b_stmt)).scalar_one_or_none()
+            if not branch:
+                raise AppException(status_code=404, message="Branch not found or inactive")
 
-        items = []
-        for st in staff_list:
-            svc_ids = [ss.branch_service_id for ss in st.staff_services]
-            if branch_service_id and branch_service_id not in svc_ids:
-                continue
-            items.append(
-                PublicStaffItem(
-                    staff_id=st.id,
-                    display_name=st.display_name,
-                    designation=st.designation,
-                    photo_url=st.photo_url,
-                    bio=st.bio,
-                    supported_branch_service_ids=svc_ids,
+            stmt = (
+                select(Staff)
+                .options(selectinload(Staff.staff_services))
+                .where(
+                    Staff.branch_id == branch.id,
+                    Staff.is_active.is_(True),
+                    Staff.is_bookable.is_(True),
+                    Staff.deleted_at.is_(None),
                 )
+                .order_by(Staff.display_name.asc())
             )
-        return items
+            result = await db.execute(stmt)
+            staff_list = result.scalars().all()
+
+            items = []
+            for st in staff_list:
+                svc_ids = [ss.branch_service_id for ss in st.staff_services]
+                if branch_service_id and branch_service_id not in svc_ids:
+                    continue
+                items.append(
+                    PublicStaffItem(
+                        staff_id=st.id,
+                        display_name=st.display_name,
+                        designation=st.designation,
+                        photo_url=st.photo_url,
+                        bio=st.bio,
+                        supported_branch_service_ids=svc_ids,
+                    )
+                )
+            return items
+
+        return await cached_fetch(
+            db,
+            f"public:staff:{branch_identifier}:{branch_service_id or 'all'}",
+            60.0,
+            _load,
+        )

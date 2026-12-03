@@ -3,9 +3,10 @@
 import uuid
 from typing import Any, Dict, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import app_cache, cached_fetch, is_cacheable_db
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.settings import BusinessSetting
@@ -60,36 +61,54 @@ class SettingsService:
         branch_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Any]:
         """
-        Resolves effective business configuration.
-        Hierarchy:
-        1. Branch setting (highest priority)
-        2. Organization default setting (medium priority)
-        3. System default fallback
+        Resolves effective business configuration (TTL cached, 1-query fetch for real DB).
+        Hierarchy: Branch override -> Organization default -> System default fallback.
         """
-        effective: Dict[str, Any] = dict(DEFAULT_SYSTEM_SETTINGS)
+        cache_key = f"settings:effective:{organization_id}:{branch_id or 'org'}"
 
-        # 1. Fetch Organization Defaults (branch_id is None)
-        org_stmt = select(BusinessSetting).where(
-            BusinessSetting.organization_id == organization_id,
-            BusinessSetting.branch_id.is_(None),
-        )
-        org_res = await db.execute(org_stmt)
-        for s in org_res.scalars().all():
-            val = s.value.get("value") if isinstance(s.value, dict) and "value" in s.value else s.value
-            effective[s.key] = val
+        async def _load() -> Dict[str, Any]:
+            effective: Dict[str, Any] = dict(DEFAULT_SYSTEM_SETTINGS)
+            if is_cacheable_db(db) and branch_id:
+                stmt = (
+                    select(BusinessSetting)
+                    .where(
+                        BusinessSetting.organization_id == organization_id,
+                        or_(
+                            BusinessSetting.branch_id.is_(None),
+                            BusinessSetting.branch_id == branch_id,
+                        ),
+                    )
+                    .order_by(BusinessSetting.branch_id.asc().nulls_first())
+                )
+                for s in (await db.execute(stmt)).scalars().all():
+                    val = s.value.get("value") if isinstance(s.value, dict) and "value" in s.value else s.value
+                    effective[s.key] = val
+                return effective
 
-        # 2. Fetch Branch Overrides if branch_id is supplied
-        if branch_id:
-            branch_stmt = select(BusinessSetting).where(
+            # 1. Fetch Organization Defaults (branch_id is None)
+            org_stmt = select(BusinessSetting).where(
                 BusinessSetting.organization_id == organization_id,
-                BusinessSetting.branch_id == branch_id,
+                BusinessSetting.branch_id.is_(None),
             )
-            branch_res = await db.execute(branch_stmt)
-            for s in branch_res.scalars().all():
+            org_res = await db.execute(org_stmt)
+            for s in org_res.scalars().all():
                 val = s.value.get("value") if isinstance(s.value, dict) and "value" in s.value else s.value
                 effective[s.key] = val
 
-        return effective
+            # 2. Fetch Branch Overrides if branch_id is supplied
+            if branch_id:
+                branch_stmt = select(BusinessSetting).where(
+                    BusinessSetting.organization_id == organization_id,
+                    BusinessSetting.branch_id == branch_id,
+                )
+                branch_res = await db.execute(branch_stmt)
+                for s in branch_res.scalars().all():
+                    val = s.value.get("value") if isinstance(s.value, dict) and "value" in s.value else s.value
+                    effective[s.key] = val
+
+            return effective
+
+        return await cached_fetch(db, cache_key, 60.0, _load)
 
     @staticmethod
     async def update_settings(
@@ -149,4 +168,5 @@ class SettingsService:
         db.add(audit)
 
         await db.commit()
+        app_cache.invalidate_prefix(f"settings:effective:{organization_id}")
         return await SettingsService.get_effective_settings(db, organization_id, branch_id)

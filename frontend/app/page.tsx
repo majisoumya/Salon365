@@ -281,6 +281,17 @@ export default function CustomerLandingPage() {
     ? `/b/${activeBranch.public_slug}/book`
     : "/book";
 
+  const handleBookClick = (e: React.MouseEvent, targetHref: string) => {
+    if (!customer) {
+      e.preventDefault();
+      openAuthModal(
+        "login",
+        targetHref,
+        "Please sign in or create your guest account first to book an appointment."
+      );
+    }
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
       {/* Customer Navigation Header */}
@@ -354,6 +365,7 @@ export default function CustomerLandingPage() {
 
             <Link
               href={defaultBookingHref}
+              onClick={(e) => handleBookClick(e, defaultBookingHref)}
               className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-primary text-primary-foreground font-semibold text-xs sm:text-sm shadow-subtle hover:opacity-95 transition-all shrink-0"
             >
               <Calendar className="w-4 h-4" />
@@ -386,6 +398,7 @@ export default function CustomerLandingPage() {
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
                 <Link
                   href={defaultBookingHref}
+                  onClick={(e) => handleBookClick(e, defaultBookingHref)}
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm shadow-card hover:opacity-95 transition-all"
                 >
                   <span>Book Your Appointment</span>
@@ -439,6 +452,7 @@ export default function CustomerLandingPage() {
                   </div>
                   <Link
                     href={defaultBookingHref}
+                    onClick={(e) => handleBookClick(e, defaultBookingHref)}
                     className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 transition-opacity"
                   >
                     Reserve <ArrowRight className="w-3.5 h-3.5" />
@@ -608,6 +622,7 @@ export default function CustomerLandingPage() {
               <p className="text-sm text-muted-foreground">{catalogError}</p>
               <Link
                 href="/book"
+                onClick={(e) => handleBookClick(e, "/book")}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold"
               >
                 Continue to Online Booking <ArrowRight className="w-4 h-4" />
@@ -675,6 +690,7 @@ export default function CustomerLandingPage() {
 
                       <Link
                         href={bookingLink}
+                        onClick={(e) => handleBookClick(e, bookingLink)}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 transition-opacity"
                       >
                         Book Now <ArrowRight className="w-3.5 h-3.5" />
@@ -731,6 +747,7 @@ export default function CustomerLandingPage() {
               </div>
               <Link
                 href={defaultBookingHref}
+                onClick={(e) => handleBookClick(e, defaultBookingHref)}
                 className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
               >
                 Schedule a studio visit <ArrowRight className="w-4 h-4" />
@@ -760,6 +777,7 @@ export default function CustomerLandingPage() {
                     </div>
                     <Link
                       href={defaultBookingHref}
+                      onClick={(e) => handleBookClick(e, defaultBookingHref)}
                       className="shrink-0 w-9 h-9 rounded-full border border-border bg-background flex items-center justify-center text-foreground hover:bg-primary hover:text-primary-foreground hover:border-primary transition-colors"
                       aria-label={`Book appointment for ${item.title}`}
                     >
@@ -885,6 +903,7 @@ export default function CustomerLandingPage() {
 
                       <Link
                         href={branchBookUrl}
+                        onClick={(e) => handleBookClick(e, branchBookUrl)}
                         className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95 transition-opacity"
                       >
                         <Calendar className="w-3.5 h-3.5" />
@@ -909,6 +928,7 @@ export default function CustomerLandingPage() {
               </div>
               <Link
                 href={defaultBookingHref}
+                onClick={(e) => handleBookClick(e, defaultBookingHref)}
                 className="shrink-0 inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white text-slate-900 font-bold text-sm shadow-card hover:bg-white/95 transition-colors"
               >
                 <span>Book Appointment Now</span>
@@ -936,7 +956,11 @@ export default function CustomerLandingPage() {
             <a href="#locations" className="hover:text-foreground transition-colors">
               Locations
             </a>
-            <Link href={defaultBookingHref} className="text-primary font-semibold hover:underline">
+            <Link
+              href={defaultBookingHref}
+              onClick={(e) => handleBookClick(e, defaultBookingHref)}
+              className="text-primary font-semibold hover:underline"
+            >
               Book Appointment
             </Link>
           </div>

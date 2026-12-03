@@ -145,7 +145,7 @@ interface BookingConfirmation {
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
 export default function CustomerBookingPage() {
-  const { customer, openAuthModal, refreshProfile, getAuthHeaders } = useCustomerAuth();
+  const { customer, isLoading: authLoading, openAuthModal, refreshProfile, getAuthHeaders } = useCustomerAuth();
   const routeParams = useParams<{ branchSlug?: string }>();
   const initialBranchSlug =
     typeof routeParams?.branchSlug === "string" ? routeParams.branchSlug : undefined;
@@ -880,6 +880,65 @@ export default function CustomerBookingPage() {
 
       {/* Main Container */}
       <main className="flex-1 max-w-4xl mx-auto w-full px-4 py-6 md:py-8 space-y-6">
+        {authLoading ? (
+          <div className="py-24 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+            <RefreshCw className="w-6 h-6 animate-spin text-primary" />
+            <p className="text-xs font-medium">Checking your guest account session...</p>
+          </div>
+        ) : !customer ? (
+          <div className="max-w-lg mx-auto rounded-3xl border border-border bg-card p-8 text-center space-y-5 shadow-card my-10">
+            <div className="w-14 h-14 rounded-2xl bg-accent text-accent-foreground flex items-center justify-center mx-auto">
+              <User className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-2xl font-extrabold tracking-tight">
+                Sign In Required to Book an Appointment
+              </h1>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Please sign in or create your guest account first so you can reserve a stylist slot,
+                apply coupons or wallet credits, and track your booking live.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+              <Button
+                type="button"
+                onClick={() =>
+                  openAuthModal(
+                    "login",
+                    null,
+                    "Sign in with your phone or email to continue booking."
+                  )
+                }
+                className="w-full sm:w-auto px-6"
+              >
+                Sign In to Book
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  openAuthModal(
+                    "register",
+                    null,
+                    "Create or claim your guest account to book an appointment."
+                  )
+                }
+                className="w-full sm:w-auto px-6"
+              >
+                Create Guest Account
+              </Button>
+            </div>
+            <div className="pt-2">
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Return to Landing Page
+              </Link>
+            </div>
+          </div>
+        ) : (
+          <>
         {/* Step Progress Bar (Steps 1 to 4) */}
         {currentStep < 5 && (
           <div className="flex items-center justify-between text-xs font-semibold px-2">
@@ -1962,6 +2021,8 @@ export default function CustomerBookingPage() {
               </Button>
             </div>
           </div>
+        )}
+          </>
         )}
       </main>
 

@@ -5,7 +5,8 @@ import { AlertCircle, Loader2, Lock, Mail, Phone, Sparkles, User, X } from "luci
 import { useCustomerAuth } from "@/lib/customer-auth-context";
 
 export function CustomerAuthModal() {
-  const { isAuthModalOpen, authModalTab, closeAuthModal, login, register } = useCustomerAuth();
+  const { isAuthModalOpen, authModalTab, authNotice, closeAuthModal, login, register } =
+    useCustomerAuth();
 
   const [tab, setTab] = useState<"login" | "register">(authModalTab);
   const [identifier, setIdentifier] = useState("");
@@ -111,6 +112,12 @@ export function CustomerAuthModal() {
               Create Account
             </button>
           </div>
+
+          {authNotice && !error && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-medium">
+              {authNotice}
+            </div>
+          )}
 
           {error && (
             <div className="p-3 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-start gap-2">

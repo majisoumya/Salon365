@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 const CUSTOMER_TOKEN_STORAGE_KEY = "salon360_customer_token";
@@ -68,7 +69,8 @@ interface CustomerAuthContextValue {
   isLoading: boolean;
   isAuthModalOpen: boolean;
   authModalTab: "login" | "register";
-  openAuthModal: (tab?: "login" | "register") => void;
+  authNotice: string | null;
+  openAuthModal: (tab?: "login" | "register", redirectTo?: string | null, notice?: string | null) => void;
   closeAuthModal: () => void;
   login: (identifier: string, password: string, branchId?: string | null) => Promise<CustomerProfile>;
   register: (data: CustomerRegisterInput) => Promise<CustomerProfile>;
@@ -95,11 +97,14 @@ function setStoredToken(token: string | null) {
 }
 
 export function CustomerAuthProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const [customer, setCustomer] = useState<CustomerProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authModalTab, setAuthModalTab] = useState<"login" | "register">("login");
+  const [pendingRedirectUrl, setPendingRedirectUrl] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const refreshProfile = useCallback(async (overrideToken?: string | null): Promise<CustomerProfile | null> => {
     const activeToken = overrideToken !== undefined ? overrideToken : getStoredToken();
@@ -144,13 +149,20 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
     };
   }, [refreshProfile]);
 
-  const openAuthModal = useCallback((tab: "login" | "register" = "login") => {
-    setAuthModalTab(tab);
-    setIsAuthModalOpen(true);
-  }, []);
+  const openAuthModal = useCallback(
+    (tab: "login" | "register" = "login", redirectTo?: string | null, notice?: string | null) => {
+      setAuthModalTab(tab);
+      setPendingRedirectUrl(redirectTo || null);
+      setAuthNotice(notice || null);
+      setIsAuthModalOpen(true);
+    },
+    []
+  );
 
   const closeAuthModal = useCallback(() => {
     setIsAuthModalOpen(false);
+    setPendingRedirectUrl(null);
+    setAuthNotice(null);
   }, []);
 
   const login = useCallback(
@@ -169,30 +181,45 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       setStoredToken(data.access_token);
       setToken(data.access_token);
       setCustomer(data.customer);
+      const nextUrl = pendingRedirectUrl;
       setIsAuthModalOpen(false);
+      setPendingRedirectUrl(null);
+      setAuthNotice(null);
+      if (nextUrl) {
+        router.push(nextUrl);
+      }
       return data.customer;
     },
-    []
+    [pendingRedirectUrl, router]
   );
 
-  const register = useCallback(async (input: CustomerRegisterInput): Promise<CustomerProfile> => {
-    const res = await fetch(`${API_BASE_URL}/public/customer/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify(input),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => null);
-      throw new Error(err?.message || err?.detail?.message || "Unable to create customer account.");
-    }
-    const data = await res.json();
-    setStoredToken(data.access_token);
-    setToken(data.access_token);
-    setCustomer(data.customer);
-    setIsAuthModalOpen(false);
-    return data.customer;
-  }, []);
+  const register = useCallback(
+    async (input: CustomerRegisterInput): Promise<CustomerProfile> => {
+      const res = await fetch(`${API_BASE_URL}/public/customer/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify(input),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.message || err?.detail?.message || "Unable to create customer account.");
+      }
+      const data = await res.json();
+      setStoredToken(data.access_token);
+      setToken(data.access_token);
+      setCustomer(data.customer);
+      const nextUrl = pendingRedirectUrl;
+      setIsAuthModalOpen(false);
+      setPendingRedirectUrl(null);
+      setAuthNotice(null);
+      if (nextUrl) {
+        router.push(nextUrl);
+      }
+      return data.customer;
+    },
+    [pendingRedirectUrl, router]
+  );
 
   const updateProfile = useCallback(
     async (patch: CustomerProfileUpdateInput): Promise<CustomerProfile> => {
@@ -247,6 +274,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
         isLoading,
         isAuthModalOpen,
         authModalTab,
+        authNotice,
         openAuthModal,
         closeAuthModal,
         login,

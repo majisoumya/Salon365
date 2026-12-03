@@ -31,6 +31,7 @@ import {
   Wallet,
   Award,
   MessageCircle,
+  BadgePercent,
 } from "lucide-react";
 
 interface NavItem {
@@ -76,6 +77,12 @@ const NAV_ITEMS: NavItem[] = [
     href: "/staff",
     icon: UserCheck,
     permission: "staff.manage",
+  },
+  {
+    name: "Commissions & Perf",
+    href: "/commissions",
+    icon: BadgePercent,
+    permission: "commissions.view",
   },
   {
     name: "Billing & Register",

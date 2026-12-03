@@ -796,6 +796,16 @@ class BookingService:
                         appointment_id=detail.id,
                         outcome_summary=data.reason or "Cancelled by salon staff",
                     )
+                    from app.services.commission_service import CommissionService
+
+                    await CommissionService.reverse_for_appointment_refund(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=detail.id,
+                        reference_id=f"cancel:{detail.id}",
+                        reason=data.reason or "Appointment cancelled",
+                        actor_user=user,
+                    )
                 elif new_status in ("no_show", "completed"):
                     await NotificationService.cancel_appointment_reminders(
                         db=db,
@@ -804,6 +814,7 @@ class BookingService:
                         reason=f"Appointment transitioned to {new_status}",
                     )
                     if new_status == "completed":
+                        from app.services.commission_service import CommissionService
                         from app.services.inventory_service import InventoryService
                         from app.services.loyalty.benefits_service import BenefitsService
                         from app.services.loyalty.loyalty_service import LoyaltyService
@@ -819,6 +830,11 @@ class BookingService:
                             appointment_id=detail.id,
                         )
                         await InventoryService.consume_for_completed_appointment(
+                            db=db,
+                            organization_id=organization_id,
+                            appointment_id=detail.id,
+                        )
+                        await CommissionService.accrue_for_appointment(
                             db=db,
                             organization_id=organization_id,
                             appointment_id=detail.id,

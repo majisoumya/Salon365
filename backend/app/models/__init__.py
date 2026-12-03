@@ -38,6 +38,7 @@ from app.models.inventory import (
     ProductConsumption,
     ServiceProduct,
 )
+from app.models.commission import CommissionRule, StaffCommission
 from app.models.ai import AIActionLog, AIPendingAction, KnowledgeArticle
 
 __all__ = [
@@ -98,6 +99,8 @@ __all__ = [
     "ServiceProduct",
     "ProductConsumption",
     "InventoryAlert",
+    "CommissionRule",
+    "StaffCommission",
     "AIActionLog",
     "AIPendingAction",
     "KnowledgeArticle",

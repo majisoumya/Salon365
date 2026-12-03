@@ -335,6 +335,14 @@ class PaymentService:
                 await NotificationService.on_payment_status_notice(db=db, payment=payment)
             except Exception as ne:
                 logger.warning("Failed payment link notice: %s", ne)
+            try:
+                from app.services.commission_service import CommissionService
+
+                await CommissionService.accrue_for_appointment(
+                    db=db, organization_id=organization_id, appointment_id=appointment.id
+                )
+            except Exception as ce:
+                logger.warning("Failed commission accrual on offline payment: %s", ce)
         return payment
 
     @staticmethod
@@ -457,6 +465,14 @@ class PaymentService:
                 await NotificationService.on_payment_status_notice(db=db, payment=payment)
             except Exception as ne:
                 logger.warning("Failed payment link notice: %s", ne)
+            try:
+                from app.services.commission_service import CommissionService
+
+                await CommissionService.accrue_for_appointment(
+                    db=db, organization_id=organization_id, appointment_id=appointment.id
+                )
+            except Exception as ce:
+                logger.warning("Failed commission accrual on offline payment: %s", ce)
         return payment
 
     @staticmethod
@@ -1418,19 +1434,35 @@ class PaymentService:
         await db.commit()
         await db.refresh(refund_row)
 
-        if isinstance(db, AsyncSession) and payment.appointment_id and payment.status == "refunded":
-            try:
-                from app.services.loyalty.loyalty_service import LoyaltyService
+        if isinstance(db, AsyncSession) and payment.appointment_id:
+            if payment.status == "refunded":
+                try:
+                    from app.services.loyalty.loyalty_service import LoyaltyService
 
-                await LoyaltyService.reverse_points_for_refund(
-                    db=db,
-                    organization_id=organization_id,
-                    appointment_id=payment.appointment_id,
-                    reason=f"Payment {payment.id} fully refunded",
-                    actor_user=user,
-                )
-            except Exception as exc:
-                logger.warning("Failed loyalty points reversal on refund: %s", exc)
+                    await LoyaltyService.reverse_points_for_refund(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=payment.appointment_id,
+                        reason=f"Payment {payment.id} fully refunded",
+                        actor_user=user,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed loyalty points reversal on refund: %s", exc)
+            if payment.status in ("refunded", "partially_refunded"):
+                try:
+                    from app.services.commission_service import CommissionService
+
+                    await CommissionService.reverse_for_appointment_refund(
+                        db=db,
+                        organization_id=organization_id,
+                        appointment_id=payment.appointment_id,
+                        reference_id=str(refund_row.id),
+                        refund_amount=amount,
+                        reason=f"Payment {payment.id} refund ({payment.status})",
+                        actor_user=user,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed commission reversal on refund: %s", exc)
 
         return refund_row
 

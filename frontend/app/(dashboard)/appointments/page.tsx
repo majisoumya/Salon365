@@ -261,6 +261,14 @@ export default function AppointmentsPage() {
   const [detailModalOpen, setDetailModalOpen] = useState<boolean>(false);
   const [appointmentDetail, setAppointmentDetail] = useState<AppointmentDetail | null>(null);
   const [isDetailLoading, setIsDetailLoading] = useState<boolean>(false);
+  const [apptLoyalty, setApptLoyalty] = useState<any>(null);
+  const [apptPackages, setApptPackages] = useState<any[]>([]);
+  const [redeemPtsInput, setRedeemPtsInput] = useState<string>("");
+  const [isBenefitSubmitting, setIsBenefitSubmitting] = useState<boolean>(false);
+  const [branchProducts, setBranchProducts] = useState<any[]>([]);
+  const [consumeSvcId, setConsumeSvcId] = useState<string | null>(null);
+  const [consumeProdId, setConsumeProdId] = useState<string>("");
+  const [consumeQty, setConsumeQty] = useState<string>("1");
 
   // New Booking Modal
   const [bookingModalOpen, setBookingModalOpen] = useState<boolean>(false);
@@ -545,11 +553,45 @@ export default function AppointmentsPage() {
     setSelectedAppointmentId(appointmentId);
     setGeneratedPayLink(null);
     setDetailModalOpen(true);
+    setApptLoyalty(null);
+    setApptPackages([]);
+    setRedeemPtsInput("");
     try {
       const res = await fetchWithBranch(`${API_BASE_URL}/appointments/${appointmentId}`);
       if (!res.ok) throw new Error("Failed to load appointment dossier");
       const data: AppointmentDetail = await res.json();
       setAppointmentDetail(data);
+      if (data.customer_id) {
+        const [lRes, pRes] = await Promise.all([
+          fetchWithBranch(`${API_BASE_URL}/customers/${data.customer_id}/loyalty?branch_id=${data.branch_id}`),
+          fetchWithBranch(`${API_BASE_URL}/customers/${data.customer_id}/packages`),
+        ]);
+        if (lRes.ok) {
+          const lData = await lRes.json();
+          setApptLoyalty(lData);
+          if (lData?.rules?.min_redeem_points) {
+            setRedeemPtsInput(String(lData.rules.min_redeem_points));
+          }
+        }
+        if (pRes.ok) {
+          const pData = await pRes.json();
+          setApptPackages(
+            Array.isArray(pData) ? pData.filter((p: any) => p.status === "active" && p.sessions_remaining > 0) : []
+          );
+        }
+        try {
+          const invRes = await fetchWithBranch(`${API_BASE_URL}/branches/${data.branch_id}/products`);
+          if (invRes.ok) {
+            const invData = await invRes.json();
+            setBranchProducts(invData);
+            if (invData.length > 0) setConsumeProdId(invData[0].id);
+          } else {
+            setBranchProducts([]);
+          }
+        } catch {
+          setBranchProducts([]);
+        }
+      }
     } catch (e: any) {
       showToast(e.message || "Failed to load details", "error", "Error");
       setDetailModalOpen(false);
@@ -679,6 +721,84 @@ export default function AppointmentsPage() {
       showToast(e.message, "error", "Payment Error");
     } finally {
       setIsOfflineSubmitting(false);
+    }
+  };
+
+  const handleRedeemLoyaltyForVisit = async () => {
+    if (!appointmentDetail || !redeemPtsInput) return;
+    setIsBenefitSubmitting(true);
+    try {
+      const res = await fetchWithBranch(`${API_BASE_URL}/customers/${appointmentDetail.customer_id}/loyalty/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          points: Number(redeemPtsInput),
+          appointment_id: appointmentDetail.id,
+          branch_id: appointmentDetail.branch_id,
+          reason: `Redeemed at visit checkout #${appointmentDetail.id.slice(0, 8)}`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail?.message || data?.detail || "Loyalty redemption failed.");
+      showToast(`Redeemed ${data.points_redeemed} pts (₹${data.discount_amount} deducted from balance).`, "success", "Loyalty Applied");
+      await loadAppointmentDetail(appointmentDetail.id);
+      fetchAppointments();
+    } catch (e: any) {
+      showToast(e.message, "error", "Loyalty Error");
+    } finally {
+      setIsBenefitSubmitting(false);
+    }
+  };
+
+  const handleConsumePackageForVisit = async (pkgId: string, serviceId?: string) => {
+    if (!appointmentDetail) return;
+    setIsBenefitSubmitting(true);
+    try {
+      const res = await fetchWithBranch(
+        `${API_BASE_URL}/customers/${appointmentDetail.customer_id}/packages/${pkgId}/consume`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessions: 1,
+            appointment_id: appointmentDetail.id,
+            service_id: serviceId || appointmentDetail.services[0]?.service_id || null,
+            branch_id: appointmentDetail.branch_id,
+            reason: `Consumed at appointment #${appointmentDetail.id.slice(0, 8)}`,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail?.message || data?.detail || "Failed to consume prepaid package session.");
+      showToast(`Consumed 1 session from ${data.plan_name}. Remaining: ${data.sessions_remaining}.`, "success", "Package Session Used");
+      await loadAppointmentDetail(appointmentDetail.id);
+    } catch (e: any) {
+      showToast(e.message, "error", "Package Error");
+    } finally {
+      setIsBenefitSubmitting(false);
+    }
+  };
+
+  const handleRecordTreatmentConsumption = async (svcId: string) => {
+    if (!appointmentDetail || !consumeProdId || !consumeQty) return;
+    setIsBenefitSubmitting(true);
+    try {
+      const res = await fetchWithBranch(`${API_BASE_URL}/appointment-services/${svcId}/consumption`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [{ product_id: consumeProdId, actual_quantity: Number(consumeQty) }],
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail?.message || data?.detail || "Failed to record consumption.");
+      showToast("Recorded actual approved treatment product consumption.", "success", "Inventory Updated");
+      setConsumeSvcId(null);
+      await loadAppointmentDetail(appointmentDetail.id);
+    } catch (e: any) {
+      showToast(e.message, "error", "Consumption Error");
+    } finally {
+      setIsBenefitSubmitting(false);
     }
   };
 
@@ -1539,7 +1659,9 @@ export default function AppointmentsPage() {
                   </div>
                   <div className="divide-y divide-zinc-200 dark:divide-zinc-700/60 pt-1">
                     {appointmentDetail.pricing_snapshot.applied_rules.map((rule: any, idx: number) => {
-                      const isDiscount = rule.rule_type === "off_peak_discount" || parseFloat(rule.calculated_amount) < 0;
+                      const isDiscount =
+                        ["off_peak_discount", "promotional", "membership"].includes(rule.rule_type) ||
+                        parseFloat(rule.calculated_amount) < 0;
                       return (
                         <div key={idx} className="py-1 flex items-center justify-between">
                           <span className="text-zinc-600 dark:text-zinc-400">
@@ -1585,11 +1707,120 @@ export default function AppointmentsPage() {
                       <Badge variant="muted" className="text-[10px] uppercase">
                         {svc.status}
                       </Badge>
+                      {["in_service", "completed"].includes(appointmentDetail.status) && branchProducts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setConsumeSvcId(consumeSvcId === svc.id ? null : svc.id)}
+                          className="block ml-auto mt-1 text-[10px] text-primary font-semibold hover:underline"
+                        >
+                          {consumeSvcId === svc.id ? "Cancel Usage" : "+ Product Usage"}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
+                {consumeSvcId && branchProducts.length > 0 && (
+                  <div className="p-3 bg-muted/30 flex flex-wrap items-center gap-2 text-xs">
+                    <select
+                      value={consumeProdId}
+                      onChange={(e) => setConsumeProdId(e.target.value)}
+                      className="flex-1 min-w-[160px] px-2 py-1 rounded border border-border bg-background"
+                    >
+                      {branchProducts.map((bp: any) => (
+                        <option key={bp.id} value={bp.id}>
+                          {bp.name} ({bp.unit})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      value={consumeQty}
+                      onChange={(e) => setConsumeQty(e.target.value)}
+                      className="w-20 px-2 py-1 rounded border border-border bg-background"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isBenefitSubmitting}
+                      onClick={() => handleRecordTreatmentConsumption(consumeSvcId)}
+                      className="h-7 text-[11px]"
+                    >
+                      Save Usage
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
+
+            {/* Step 24: Customer Loyalty & Prepaid Package Benefits */}
+            {!["cancelled", "no_show", "expired"].includes(appointmentDetail.status) &&
+              (apptLoyalty || apptPackages.length > 0) && (
+                <div className="p-3.5 rounded-xl border border-border bg-muted/20 space-y-3 text-xs">
+                  {apptLoyalty && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-foreground block">
+                          Loyalty Points: {apptLoyalty.points_balance} pts (₹{apptLoyalty.estimated_monetary_value})
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          Min {apptLoyalty.rules?.min_redeem_points ?? 50} pts • Max {apptLoyalty.rules?.max_redeem_percent_of_bill ?? 25}% of bill
+                        </span>
+                      </div>
+                      {canWrite &&
+                        apptLoyalty.points_balance > 0 &&
+                        parseFloat(appointmentDetail.balance_due) > 0 && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="1"
+                              value={redeemPtsInput}
+                              onChange={(e) => setRedeemPtsInput(e.target.value)}
+                              className="w-20 px-2 py-1 rounded border border-border bg-background text-xs"
+                              placeholder="Pts"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBenefitSubmitting}
+                              onClick={handleRedeemLoyaltyForVisit}
+                              className="h-7 text-[11px]"
+                            >
+                              Redeem Pts
+                            </Button>
+                          </div>
+                        )}
+                    </div>
+                  )}
+
+                  {apptPackages.length > 0 && (
+                    <div className="pt-2 border-t border-border space-y-1.5">
+                      <span className="font-semibold text-foreground block">Active Prepaid Packages</span>
+                      {apptPackages.map((pkg: any) => (
+                        <div key={pkg.id} className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">
+                            {pkg.plan_name} ({pkg.sessions_remaining}/{pkg.sessions_total} left)
+                          </span>
+                          {canWrite && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBenefitSubmitting}
+                              onClick={() => handleConsumePackageForVisit(pkg.id)}
+                              className="h-7 text-[11px]"
+                            >
+                              Consume 1 Session
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
             {/* Client Notes */}
             {appointmentDetail.notes && (

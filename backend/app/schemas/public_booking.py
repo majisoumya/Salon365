@@ -30,6 +30,8 @@ class PublicBookingCreate(BaseModel):
     marketing_opt_in: bool = Field(default=False, description="Explicit promotional marketing consent")
     whatsapp_opt_in: bool = Field(default=True, description="Transactional WhatsApp booking confirmations")
     use_wallet: bool = Field(default=False, description="Apply eligible customer wallet credits FEFO")
+    promo_code: Optional[str] = Field(None, max_length=32, description="Optional campaign promotional code")
+    referral_code: Optional[str] = Field(None, max_length=50, description="Optional friend referral code")
     hold_id: Optional[uuid.UUID] = Field(None, description="Optional slot hold ID acquired during checkout to convert/release atomically")
     idempotency_key: Optional[str] = Field(None, max_length=100)
 

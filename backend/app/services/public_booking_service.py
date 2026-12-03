@@ -296,13 +296,29 @@ class PublicBookingService:
         from app.services.cancellation_service import CancellationService
         from app.services.wallet_service import WalletService
 
+        if data.referral_code and data.referral_code.strip():
+            from app.schemas.loyalty import ReferralRegisterRequest
+            from app.services.loyalty.benefits_service import BenefitsService
+
+            await BenefitsService.register_referral(
+                db=db,
+                organization_id=organization_id,
+                req=ReferralRegisterRequest(
+                    branch_id=data.branch_id,
+                    code=data.referral_code.strip().upper(),
+                    referred_customer_id=customer.id,
+                    source="web",
+                ),
+            )
+
         quote = await PricingService.calculate_quote(
             db=db,
             organization_id=organization_id,
             request=QuoteRequest(
                 branch_id=data.branch_id,
-                customer_id=customer.id if data.use_wallet else None,
+                customer_id=customer.id,
                 use_wallet=data.use_wallet,
+                promo_code=data.promo_code.strip().upper() if data.promo_code else None,
                 services=[
                     QuoteRequestItem(
                         service_id=item.service_id,

@@ -30,6 +30,7 @@ import {
   Shield,
   Wallet,
   Award,
+  MessageCircle,
 } from "lucide-react";
 
 interface NavItem {
@@ -99,6 +100,12 @@ const NAV_ITEMS: NavItem[] = [
     href: "/marketing",
     icon: Megaphone,
     permission: "marketing.manage",
+  },
+  {
+    name: "WhatsApp & AI Inbox",
+    href: "/inbox",
+    icon: MessageCircle,
+    permission: "conversations.read",
   },
   {
     name: "Loyalty & Benefits",

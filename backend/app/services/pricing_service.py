@@ -413,7 +413,7 @@ class PricingService:
         # Evaluate optional customer wallet credit application
         wallet_available = Decimal("0.00")
         wallet_applied = Decimal("0.00")
-        if request.customer_id:
+        if request.customer_id and (request.use_wallet or isinstance(db, AsyncSession)):
             from app.services.wallet_service import WalletService
             from app.services.cancellation_service import CancellationService
 

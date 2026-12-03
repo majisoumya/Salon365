@@ -189,6 +189,17 @@ export default function CustomerBookingPage() {
   // Dynamic Quote & Pricing Rules
   const [quote, setQuote] = useState<QuoteData | null>(null);
   const [isLoadingQuote, setIsLoadingQuote] = useState<boolean>(false);
+  const [promoCodeInput, setPromoCodeInput] = useState<string>("");
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
+  const [promoError, setPromoError] = useState<string | null>(null);
+
+  // Step 24: Referral Code Validation
+  const [referralCode, setReferralCode] = useState<string>("");
+  const [referralStatus, setReferralStatus] = useState<{
+    valid: boolean;
+    message: string;
+  } | null>(null);
+  const [isValidatingReferral, setIsValidatingReferral] = useState<boolean>(false);
 
   // Step 17: Customer Wallet & Cancellation Policy Summary
   const [walletEligibility, setWalletEligibility] = useState<{
@@ -486,6 +497,7 @@ export default function CustomerBookingPage() {
         setCancellationPolicySummary(await polRes.json());
       }
 
+      setPromoError(null);
       const res = await fetch(`${API_BASE_URL}/pricing/quote`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -493,6 +505,7 @@ export default function CustomerBookingPage() {
           branch_id: selectedBranchId,
           customer_id: resolvedCustomerId,
           use_wallet: Boolean(resolvedCustomerId && useWalletCredit),
+          promo_code: appliedPromoCode || null,
           services: [
             {
               service_id: selectedService.id,
@@ -505,13 +518,47 @@ export default function CustomerBookingPage() {
       if (res.ok) {
         const quoteRes = await res.json();
         setQuote(quoteRes);
+      } else if (appliedPromoCode) {
+        const errData = await res.json().catch(() => null);
+        setPromoError(errData?.detail?.message || errData?.detail || "Invalid or ineligible promo code.");
+        setAppliedPromoCode(null);
       }
     } catch (err) {
       console.error("Quote calculation error", err);
     } finally {
       setIsLoadingQuote(false);
     }
-  }, [selectedBranchId, selectedService, selectedSlot, clientForm.phone, useWalletCredit]);
+  }, [selectedBranchId, selectedService, selectedSlot, clientForm.phone, useWalletCredit, appliedPromoCode]);
+
+  const handleValidateReferral = async () => {
+    if (!selectedBranchId || !referralCode.trim()) return;
+    setIsValidatingReferral(true);
+    setReferralStatus(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/public/referrals/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          branch_id: selectedBranchId,
+          code: referralCode.trim().toUpperCase(),
+          referee_phone: clientForm.phone.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setReferralStatus({
+          valid: false,
+          message: data?.detail?.message || data?.detail || "Invalid referral code.",
+        });
+      } else {
+        setReferralStatus({ valid: data.valid, message: data.message });
+      }
+    } catch {
+      setReferralStatus({ valid: false, message: "Could not validate referral code right now." });
+    } finally {
+      setIsValidatingReferral(false);
+    }
+  };
 
   useEffect(() => {
     if (currentStep === 4) {
@@ -556,6 +603,8 @@ export default function CustomerBookingPage() {
         marketing_opt_in: clientForm.marketingConsent,
         whatsapp_opt_in: clientForm.whatsappConsent,
         hold_id: activeHoldId,
+        promo_code: appliedPromoCode || null,
+        referral_code: referralStatus?.valid ? referralCode.trim().toUpperCase() : null,
         use_wallet: Boolean(
           walletEligibility && parseFloat(walletEligibility.available_balance) > 0 && useWalletCredit
         ),
@@ -1207,6 +1256,43 @@ export default function CustomerBookingPage() {
                 />
               </div>
 
+              {/* Referral Code (Optional) */}
+              <div className="p-3.5 rounded-xl border border-border bg-card space-y-2">
+                <label className="text-xs font-bold text-foreground block">
+                  Friend Referral Code (Optional)
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    placeholder="e.g. SLNA1B2C3"
+                    value={referralCode}
+                    onChange={(e) => {
+                      setReferralCode(e.target.value.toUpperCase());
+                      setReferralStatus(null);
+                    }}
+                    className="text-xs uppercase"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleValidateReferral}
+                    disabled={isValidatingReferral || !referralCode.trim()}
+                    className="text-xs shrink-0"
+                  >
+                    {isValidatingReferral ? "Checking..." : "Verify"}
+                  </Button>
+                </div>
+                {referralStatus && (
+                  <p
+                    className={`text-[11px] font-medium ${
+                      referralStatus.valid ? "text-emerald-600" : "text-rose-600"
+                    }`}
+                  >
+                    {referralStatus.message}
+                  </p>
+                )}
+              </div>
+
               {/* Consents */}
               <div className="p-3.5 rounded-xl border border-border bg-card space-y-2">
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -1336,6 +1422,48 @@ export default function CustomerBookingPage() {
                   </div>
                 </div>
 
+                {/* Promo Code Input */}
+                <div className="space-y-1.5 pb-2 border-b border-border/60">
+                  <label className="text-[11px] font-bold text-foreground block">
+                    Have a Promo Code?
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
+                      placeholder="Enter promo code"
+                      value={promoCodeInput}
+                      onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                      className="text-xs uppercase h-8"
+                    />
+                    {appliedPromoCode ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setAppliedPromoCode(null);
+                          setPromoCodeInput("");
+                          setPromoError(null);
+                        }}
+                        className="h-8 text-xs shrink-0"
+                      >
+                        Remove ({appliedPromoCode})
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!promoCodeInput.trim() || isLoadingQuote}
+                        onClick={() => setAppliedPromoCode(promoCodeInput.trim().toUpperCase())}
+                        className="h-8 text-xs shrink-0"
+                      >
+                        Apply
+                      </Button>
+                    )}
+                  </div>
+                  {promoError && <p className="text-[11px] text-rose-600 font-medium">{promoError}</p>}
+                </div>
+
                 {/* Price Ledger */}
                 <div className="space-y-2 pt-1 text-xs">
                   {isLoadingQuote ? (
@@ -1353,7 +1481,9 @@ export default function CustomerBookingPage() {
                       {quote?.applied_rules && quote.applied_rules.length > 0 && (
                         <div className="space-y-1 py-1 border-y border-border/60">
                           {quote.applied_rules.map((rule, idx) => {
-                            const isDiscount = rule.rule_type === "off_peak_discount" || parseFloat(rule.calculated_amount) < 0;
+                            const isDiscount =
+                              ["off_peak_discount", "promotional", "membership"].includes(rule.rule_type) ||
+                              parseFloat(rule.calculated_amount) < 0;
                             return (
                               <div
                                 key={idx}

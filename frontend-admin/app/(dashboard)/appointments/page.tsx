@@ -237,12 +237,12 @@ function parseLocalDate(dateStr: string): Date {
 
 export default function AppointmentsPage() {
   const { user, hasPermission } = useAuth();
-  const { branches, activeBranch, fetchWithBranch } = useBranch();
+  const { branches, activeBranch, isLoadingBranches, fetchWithBranch } = useBranch();
   const { showToast } = useToast();
   const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
   // State: Navigation & Filters
-  const [viewMode, setViewMode] = useState<"day" | "week" | "list">("day");
+  const [viewMode, setViewMode] = useState<"day" | "week" | "list">("list");
   const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr(new Date()));
   const [staffFilter, setStaffFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -393,7 +393,12 @@ export default function AppointmentsPage() {
   }, [currentBranch, fetchWithBranch, API_BASE_URL]);
 
   const fetchAppointments = useCallback(async () => {
-    if (!currentBranch?.id) return;
+    if (!currentBranch?.id) {
+      if (!isLoadingBranches) {
+        setIsLoading(false);
+      }
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {
@@ -440,7 +445,7 @@ export default function AppointmentsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [currentBranch, selectedDate, viewMode, staffFilter, statusFilter, searchQuery, fetchWithBranch, API_BASE_URL]);
+  }, [currentBranch, isLoadingBranches, selectedDate, viewMode, staffFilter, statusFilter, searchQuery, fetchWithBranch, API_BASE_URL]);
 
   useEffect(() => {
     fetchStaffAndServices();
@@ -1182,15 +1187,26 @@ export default function AppointmentsPage() {
           {/* VIEW 1: DAY TIMELINE (RESOURCE GRID) */}
           {viewMode === "day" && (
             <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 overflow-hidden">
-              <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+              <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Scissors className="w-4 h-4 text-brand-600" />
                   <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                     Stylist Timeline Grid &bull; {formattedSelectedDate}
                   </span>
                 </div>
-                <div className="text-xs text-zinc-500">
-                  {appointments.length} appointment{appointments.length === 1 ? "" : "s"} scheduled
+                <div className="flex items-center gap-3 text-xs text-zinc-500">
+                  <span>
+                    {appointments.length} appointment{appointments.length === 1 ? "" : "s"} scheduled
+                  </span>
+                  {appointments.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("list")}
+                      className="font-semibold text-brand-600 hover:underline"
+                    >
+                      View All Booked Appointments &rarr;
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1348,7 +1364,7 @@ export default function AppointmentsPage() {
                         <div className="py-6 text-center text-xs text-zinc-400">No bookings</div>
                       ) : (
                         dayAppts.map((a) => {
-                          const cfg = STATUS_CONFIG[a.status];
+                          const cfg = STATUS_CONFIG[a.status] || STATUS_CONFIG.confirmed;
                           const aTime = new Date(a.start_at).toLocaleTimeString([], {
                             hour: "2-digit",
                             minute: "2-digit",
@@ -1406,7 +1422,7 @@ export default function AppointmentsPage() {
                     </thead>
                     <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
                       {appointments.map((appt) => {
-                        const cfg = STATUS_CONFIG[appt.status];
+                        const cfg = STATUS_CONFIG[appt.status] || STATUS_CONFIG.confirmed;
                         const sDate = new Date(appt.start_at);
                         return (
                           <tr

@@ -69,6 +69,8 @@ class StaffManagementService:
         active_only: bool = False,
         bookable_only: bool = False,
         search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
         user: Optional[UserSummary] = None,
     ) -> List[StaffSummaryResponse]:
         """Lists salon staff members within an organization and optional branch."""
@@ -97,6 +99,14 @@ class StaffManagementService:
 
         if branch_id:
             stmt = stmt.where(Staff.branch_id == branch_id)
+        elif user and not user.is_owner and "*" not in user.permissions:
+            has_org_wide = any(r.branch_id is None for r in user.roles)
+            if not has_org_wide:
+                allowed_branches = [r.branch_id for r in user.roles if r.branch_id is not None]
+                if not allowed_branches:
+                    return []
+                stmt = stmt.where(Staff.branch_id.in_(allowed_branches))
+
         if active_only:
             stmt = stmt.where(Staff.is_active.is_(True))
         if bookable_only:
@@ -110,6 +120,10 @@ class StaffManagementService:
             )
 
         stmt = stmt.order_by(Staff.display_name.asc())
+        if offset > 0:
+            stmt = stmt.offset(offset)
+        if limit is not None:
+            stmt = stmt.limit(limit)
 
         result = await db.execute(stmt)
         items = []

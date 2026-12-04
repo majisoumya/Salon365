@@ -283,3 +283,62 @@ def test_authorized_owner_staff_lifecycle(test_app, owner_user, org_id, branch_a
         assert res_del.status_code == status.HTTP_204_NO_CONTENT
 
     test_app.dependency_overrides.clear()
+
+
+def test_list_organization_staff_endpoint(test_app, owner_user, org_id, branch_a_id):
+    """GET /api/v1/staff supports ?limit=100 for customer/staff directory and rejects unauthorized callers."""
+    client = TestClient(test_app)
+    mock_summary = StaffSummaryResponse(
+        id=uuid.uuid4(),
+        organization_id=org_id,
+        branch_id=branch_a_id,
+        branch_name="Kolkata Flagship",
+        display_name="Priya Sen",
+        phone="+91 98301 00001",
+        designation="Senior Stylist",
+        is_bookable=True,
+        is_active=True,
+        services_count=3,
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+
+    # 1. Customer desk role (has customers.read) can list staff options
+    cust_reader = UserSummary(
+        id=uuid.uuid4(),
+        email="desk@salon.com",
+        full_name="Front Desk",
+        organization_id=org_id,
+        is_active=True,
+        roles=[
+            RoleBranchAssignment(
+                role="receptionist",
+                branch_id=branch_a_id,
+                permissions=["customers.read"],
+            )
+        ],
+        permissions=["customers.read"],
+    )
+    test_app.dependency_overrides[get_current_user] = lambda: cust_reader
+    with patch.object(
+        StaffManagementService, "list_staff", new=AsyncMock(return_value=[mock_summary])
+    ):
+        res_ok = client.get("/api/v1/staff?limit=100")
+        assert res_ok.status_code == status.HTTP_200_OK
+        assert res_ok.json()[0]["display_name"] == "Priya Sen"
+
+    # 2. User lacking staff.manage / customers.read / appointments.read gets 403
+    unauth_user = UserSummary(
+        id=uuid.uuid4(),
+        email="guest@salon.com",
+        full_name="Limited User",
+        organization_id=org_id,
+        is_active=True,
+        roles=[RoleBranchAssignment(role="viewer", branch_id=branch_a_id, permissions=["inventory.read"])],
+        permissions=["inventory.read"],
+    )
+    test_app.dependency_overrides[get_current_user] = lambda: unauth_user
+    res_forbidden = client.get("/api/v1/staff?limit=100")
+    assert res_forbidden.status_code == status.HTTP_403_FORBIDDEN
+
+    test_app.dependency_overrides.clear()

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, require_permission
+from app.core.errors import AppException
 from app.db.session import get_db
 from app.schemas.auth import UserSummary
 from app.schemas.staff import (
@@ -75,8 +76,44 @@ async def create_branch_staff(
 
 
 # =============================================================================
-# INDIVIDUAL STAFF PROFILE ENDPOINTS
+# ORGANIZATION & INDIVIDUAL STAFF ENDPOINTS
 # =============================================================================
+
+@staff_router.get("", response_model=List[StaffSummaryResponse])
+async def list_organization_staff(
+    branch_id: Optional[uuid.UUID] = Query(None, description="Optional branch filter"),
+    active_only: bool = False,
+    bookable_only: bool = False,
+    search: Optional[str] = Query(None, description="Search staff name or designation"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user: UserSummary = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists staff members across authorized branches (used by Staff, Customers, and Booking UIs)."""
+    allowed = any(
+        user.has_permission(perm, branch_id=branch_id)
+        for perm in ("staff.manage", "customers.read", "appointments.read")
+    )
+    if not allowed:
+        raise AppException(
+            code="PERMISSION_DENIED",
+            message="Access denied. Missing required permission to view staff directory.",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+    return await StaffManagementService.list_staff(
+        db=db,
+        organization_id=user.organization_id,
+        branch_id=branch_id,
+        active_only=active_only,
+        bookable_only=bookable_only,
+        search=search,
+        limit=limit,
+        offset=offset,
+        user=user,
+    )
+
 
 @staff_router.get("/{staff_id}", response_model=StaffDetailResponse)
 async def get_staff_detail(

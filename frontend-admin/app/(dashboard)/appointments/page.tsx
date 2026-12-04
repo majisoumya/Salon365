@@ -242,7 +242,7 @@ export default function AppointmentsPage() {
   const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
   // State: Navigation & Filters
-  const [viewMode, setViewMode] = useState<"day" | "week" | "list">("list");
+  const [viewMode, setViewMode] = useState<"day" | "week" | "list">("week");
   const [selectedDate, setSelectedDate] = useState<string>(() => toLocalDateStr(new Date()));
   const [staffFilter, setStaffFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -404,22 +404,9 @@ export default function AppointmentsPage() {
     try {
       let url = `${API_BASE_URL}/appointments?branch_id=${currentBranch.id}&limit=150`;
 
-      if (viewMode === "day" || viewMode === "week") {
-        let startDateStr = selectedDate;
-        let endDateStr = selectedDate;
-
-        if (viewMode === "week") {
-          const cur = parseLocalDate(selectedDate);
-          const day = cur.getDay();
-          const diffToMon = cur.getDate() - day + (day === 0 ? -6 : 1);
-          const mon = new Date(cur.getFullYear(), cur.getMonth(), diffToMon);
-          const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
-          startDateStr = toLocalDateStr(mon);
-          endDateStr = toLocalDateStr(sun);
-        }
-
-        const startIso = new Date(`${startDateStr}T00:00:00`).toISOString();
-        const endIso = new Date(`${endDateStr}T23:59:59.999`).toISOString();
+      if (viewMode === "day") {
+        const startIso = new Date(`${selectedDate}T00:00:00`).toISOString();
+        const endIso = new Date(`${selectedDate}T23:59:59.999`).toISOString();
         url += `&start_date=${encodeURIComponent(startIso)}&end_date=${encodeURIComponent(endIso)}`;
       }
 
@@ -1201,10 +1188,10 @@ export default function AppointmentsPage() {
                   {appointments.length === 0 && (
                     <button
                       type="button"
-                      onClick={() => setViewMode("list")}
+                      onClick={() => setViewMode("week")}
                       className="font-semibold text-brand-600 hover:underline"
                     >
-                      View All Booked Appointments &rarr;
+                      View 7-Day Calendar &amp; All Bookings &rarr;
                     </button>
                   )}
                 </div>
@@ -1314,87 +1301,157 @@ export default function AppointmentsPage() {
           )}
 
           {/* VIEW 2: 7-DAY CALENDAR OVERVIEW */}
-          {viewMode === "week" && (
-            <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
-              {Array.from({ length: 7 }).map((_, idx) => {
-                const base = parseLocalDate(selectedDate);
-                const day = base.getDay();
-                const diffToMon = base.getDate() - day + (day === 0 ? -6 : 1);
-                const dayDate = new Date(base.getFullYear(), base.getMonth(), diffToMon + idx);
-                const isoDate = toLocalDateStr(dayDate);
+          {viewMode === "week" && (() => {
+            const base = parseLocalDate(selectedDate);
+            const day = base.getDay();
+            const diffToMon = base.getDate() - day + (day === 0 ? -6 : 1);
+            const weekDays = Array.from({ length: 7 }).map((_, idx) => {
+              const dayDate = new Date(base.getFullYear(), base.getMonth(), diffToMon + idx);
+              return { dayDate, isoDate: toLocalDateStr(dayDate) };
+            });
+            const weekIsoSet = new Set(weekDays.map((d) => d.isoDate));
 
-                const dayAppts = appointments.filter((a) => {
-                  return toLocalDateStr(new Date(a.start_at)) === isoDate;
-                });
+            // Group any bookings outside the selected 7-day window so all appointments remain visible
+            const outsideGrouped = new Map<string, { dayDate: Date; items: AppointmentItem[] }>();
+            appointments.forEach((a) => {
+              const dObj = new Date(a.start_at);
+              const iso = toLocalDateStr(dObj);
+              if (!weekIsoSet.has(iso)) {
+                const existing = outsideGrouped.get(iso);
+                if (existing) {
+                  existing.items.push(a);
+                } else {
+                  outsideGrouped.set(iso, { dayDate: parseLocalDate(iso), items: [a] });
+                }
+              }
+            });
+            const outsideEntries = Array.from(outsideGrouped.entries()).sort((a, b) =>
+              a[0].localeCompare(b[0])
+            );
 
-                const isCurrent = isoDate === selectedDate;
+            const renderCalendarApptCard = (a: AppointmentItem) => {
+              const cfg = STATUS_CONFIG[a.status] || STATUS_CONFIG.confirmed;
+              const aTime = new Date(a.start_at).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+              return (
+                <div
+                  key={a.id}
+                  onClick={() => loadAppointmentDetail(a.id)}
+                  className={`p-2 rounded border text-xs cursor-pointer hover:opacity-90 transition-opacity ${cfg.bg} ${cfg.border}`}
+                >
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                    <span>{aTime}</span>
+                    <span className={cfg.text}>{cfg.label}</span>
+                  </div>
+                  <div className="font-medium text-zinc-900 dark:text-zinc-100 truncate mt-0.5">
+                    {a.customer_name || "Guest Client"}
+                  </div>
+                  <div className="text-[10px] text-zinc-500 truncate mt-0.5">
+                    {a.primary_service_name || "Salon Service"} &bull; {a.primary_staff_name || "Stylist"}
+                  </div>
+                </div>
+              );
+            };
 
-                return (
-                  <Card
-                    key={isoDate}
-                    className={`border transition-all ${
-                      isCurrent
-                        ? "border-brand-500 bg-brand-500/5 shadow-sm"
-                        : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"
-                    }`}
-                  >
-                    <div
-                      onClick={() => {
-                        setSelectedDate(isoDate);
-                        setViewMode("day");
-                      }}
-                      className="p-3 border-b border-zinc-100 dark:border-zinc-800 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
-                    >
-                      <div className="text-xs font-semibold text-zinc-500 uppercase">
-                        {dayDate.toLocaleDateString("en-US", { weekday: "short" })}
-                      </div>
-                      <div className="text-base font-bold text-zinc-900 dark:text-zinc-100">
-                        {dayDate.getDate()}{" "}
-                        <span className="text-xs font-normal text-zinc-500">
-                          {dayDate.toLocaleDateString("en-US", { month: "short" })}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-zinc-500 mt-0.5">
-                        {dayAppts.length} appointment{dayAppts.length === 1 ? "" : "s"}
-                      </div>
+            return (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
+                  {weekDays.map(({ dayDate, isoDate }) => {
+                    const dayAppts = appointments.filter(
+                      (a) => toLocalDateStr(new Date(a.start_at)) === isoDate
+                    );
+                    const isCurrent = isoDate === selectedDate;
+
+                    return (
+                      <Card
+                        key={isoDate}
+                        className={`border transition-all ${
+                          isCurrent
+                            ? "border-brand-500 bg-brand-500/5 shadow-sm"
+                            : "border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"
+                        }`}
+                      >
+                        <div
+                          onClick={() => {
+                            setSelectedDate(isoDate);
+                            setViewMode("day");
+                          }}
+                          className="p-3 border-b border-zinc-100 dark:border-zinc-800 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
+                        >
+                          <div className="text-xs font-semibold text-zinc-500 uppercase">
+                            {dayDate.toLocaleDateString("en-US", { weekday: "short" })}
+                          </div>
+                          <div className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                            {dayDate.getDate()}{" "}
+                            <span className="text-xs font-normal text-zinc-500">
+                              {dayDate.toLocaleDateString("en-US", { month: "short" })}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-zinc-500 mt-0.5">
+                            {dayAppts.length} appointment{dayAppts.length === 1 ? "" : "s"}
+                          </div>
+                        </div>
+
+                        <div className="p-2 space-y-2 max-h-[460px] overflow-y-auto">
+                          {dayAppts.length === 0 ? (
+                            <div className="py-6 text-center text-xs text-zinc-400">No bookings</div>
+                          ) : (
+                            dayAppts.map(renderCalendarApptCard)
+                          )}
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+
+                {outsideEntries.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200 flex items-center gap-2">
+                        <CalendarDays className="w-4 h-4 text-brand-600" />
+                        Other Scheduled Dates ({outsideEntries.reduce((acc, [, g]) => acc + g.items.length, 0)} bookings)
+                      </h3>
+                      <span className="text-xs text-zinc-500">Click any date header to open its Day Timeline</span>
                     </div>
-
-                    <div className="p-2 space-y-2 max-h-[460px] overflow-y-auto">
-                      {dayAppts.length === 0 ? (
-                        <div className="py-6 text-center text-xs text-zinc-400">No bookings</div>
-                      ) : (
-                        dayAppts.map((a) => {
-                          const cfg = STATUS_CONFIG[a.status] || STATUS_CONFIG.confirmed;
-                          const aTime = new Date(a.start_at).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          });
-                          return (
-                            <div
-                              key={a.id}
-                              onClick={() => loadAppointmentDetail(a.id)}
-                              className={`p-2 rounded border text-xs cursor-pointer hover:opacity-90 transition-opacity ${cfg.bg} ${cfg.border}`}
-                            >
-                              <div className="flex items-center justify-between text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
-                                <span>{aTime}</span>
-                                <span className={cfg.text}>{cfg.label}</span>
-                              </div>
-                              <div className="font-medium text-zinc-900 dark:text-zinc-100 truncate mt-0.5">
-                                {a.customer_name}
-                              </div>
-                              <div className="text-[10px] text-zinc-500 truncate mt-0.5">
-                                {a.primary_service_name} &bull; {a.primary_staff_name}
-                              </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      {outsideEntries.map(([isoDate, group]) => (
+                        <Card
+                          key={isoDate}
+                          className="border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"
+                        >
+                          <div
+                            onClick={() => {
+                              setSelectedDate(isoDate);
+                              setViewMode("day");
+                            }}
+                            className="p-3 border-b border-zinc-100 dark:border-zinc-800 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/40"
+                          >
+                            <div className="text-xs font-semibold text-zinc-500 uppercase">
+                              {group.dayDate.toLocaleDateString("en-US", { weekday: "short" })}
                             </div>
-                          );
-                        })
-                      )}
+                            <div className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                              {group.dayDate.getDate()}{" "}
+                              <span className="text-xs font-normal text-zinc-500">
+                                {group.dayDate.toLocaleDateString("en-US", { month: "short", year: "numeric" })}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-zinc-500 mt-0.5">
+                              {group.items.length} appointment{group.items.length === 1 ? "" : "s"}
+                            </div>
+                          </div>
+                          <div className="p-2 space-y-2 max-h-[320px] overflow-y-auto">
+                            {group.items.map(renderCalendarApptCard)}
+                          </div>
+                        </Card>
+                      ))}
                     </div>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* VIEW 3: REGISTER LIST (TABLE) */}
           {viewMode === "list" && (

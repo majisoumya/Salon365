@@ -52,13 +52,13 @@ interface WalletTransactionItem {
 }
 
 interface WalletSummary {
-  wallet_id: string;
+  id: string;
+  organization_id?: string;
   customer_id: string;
   cached_balance: string;
-  available_balance: string;
   currency: string;
-  active_credit_lots: WalletCreditLot[];
-  recent_transactions: WalletTransactionItem[];
+  active_lots: WalletCreditLot[];
+  transactions: WalletTransactionItem[];
 }
 
 interface BookingServiceLine {
@@ -327,6 +327,10 @@ export default function CustomerAccountPage() {
     }
   };
 
+  const activeLots = Array.isArray(wallet?.active_lots) ? wallet.active_lots : [];
+  const walletTransactions = Array.isArray(wallet?.transactions) ? wallet.transactions : [];
+  const displayBalance = wallet?.cached_balance ?? customer?.wallet_balance ?? 0;
+
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
       {/* Header */}
@@ -477,7 +481,7 @@ export default function CustomerAccountPage() {
                     <Wallet className="w-3.5 h-3.5" /> Wallet Balance
                   </span>
                   <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
-                    ₹{Number(wallet?.available_balance ?? customer.wallet_balance ?? 0).toLocaleString("en-IN")}
+                    ₹{Number(displayBalance).toLocaleString("en-IN")}
                   </div>
                 </div>
 
@@ -822,7 +826,7 @@ export default function CustomerAccountPage() {
                         Available Spendable Wallet Balance
                       </span>
                       <div className="text-4xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
-                        ₹{Number(wallet?.available_balance ?? customer.wallet_balance ?? 0).toLocaleString("en-IN")}
+                        ₹{Number(displayBalance).toLocaleString("en-IN")}
                       </div>
                       <p className="text-xs text-emerald-800/80 dark:text-emerald-200/80 mt-1">
                         Tick the &ldquo;Apply Wallet Credit&rdquo; box during booking checkout to
@@ -838,13 +842,13 @@ export default function CustomerAccountPage() {
                   </div>
 
                   {/* Active Credit Lots */}
-                  {wallet && wallet.active_credit_lots.length > 0 && (
+                  {activeLots.length > 0 && (
                     <div className="rounded-2xl border border-border bg-card p-5 space-y-3">
                       <h3 className="font-bold text-sm flex items-center gap-2">
                         <Clock className="w-4 h-4 text-primary" /> Active Credit Lots (FIFO/FEFO Expiry)
                       </h3>
                       <div className="space-y-2">
-                        {wallet.active_credit_lots.map((lot) => (
+                        {activeLots.map((lot) => (
                           <div
                             key={lot.id}
                             className="flex items-center justify-between p-3 rounded-xl bg-background border border-border/80 text-xs"
@@ -873,14 +877,14 @@ export default function CustomerAccountPage() {
                     <h3 className="font-bold text-sm flex items-center gap-2">
                       <History className="w-4 h-4 text-primary" /> Wallet Ledger History
                     </h3>
-                    {!wallet || wallet.recent_transactions.length === 0 ? (
+                    {walletTransactions.length === 0 ? (
                       <p className="text-xs text-muted-foreground py-4">
                         No wallet transactions recorded yet. Cancellations, goodwill credits, and
                         booking redemptions will appear here automatically.
                       </p>
                     ) : (
                       <div className="divide-y divide-border/70">
-                        {wallet.recent_transactions.map((tx) => {
+                        {walletTransactions.map((tx) => {
                           const amt = parseFloat(tx.amount);
                           const isCredit = amt > 0;
                           return (

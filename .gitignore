@@ -47,6 +47,7 @@ env/
 # Node.js / Next.js
 node_modules/
 .next/
+.next-dev/
 out/
 .npm
 npm-debug.log*

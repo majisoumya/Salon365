@@ -346,20 +346,6 @@ class PublicBookingService:
         initial_status = "pending_payment" if advance_required > Decimal("0.00") else "confirmed"
 
         appt_id = generate_uuid()
-        if wallet_applied > Decimal("0.00"):
-            await WalletService.debit_wallet_fefo(
-                db=db,
-                organization_id=organization_id,
-                customer_id=customer.id,
-                amount=wallet_applied,
-                reason=f"Wallet credit applied toward online booking #{str(appt_id)[:8]}",
-                tx_type="debit_booking",
-                branch_id=data.branch_id,
-                source_appointment_id=appt_id,
-                idempotency_key=f"appt_wallet:{appt_id}",
-                actor_type="customer",
-                auto_commit=False,
-            )
 
         # 6. Consume caller's checkout hold & expire lapsed holds atomically before inserting booked slots
         release_cond = and_(
@@ -382,7 +368,7 @@ class PublicBookingService:
             .values(status="cancelled", updated_at=now_utc)
         )
 
-        # Insert Appointment
+        # Insert Appointment first so FK source_appointment_id -> appointments.id is satisfied
         appointment = Appointment(
             id=appt_id,
             organization_id=organization_id,
@@ -409,6 +395,21 @@ class PublicBookingService:
         )
         db.add(appointment)
         await db.flush()
+
+        if wallet_applied > Decimal("0.00"):
+            await WalletService.debit_wallet_fefo(
+                db=db,
+                organization_id=organization_id,
+                customer_id=customer.id,
+                amount=wallet_applied,
+                reason=f"Wallet credit applied toward online booking #{str(appt_id)[:8]}",
+                tx_type="debit_booking",
+                branch_id=data.branch_id,
+                source_appointment_id=appt_id,
+                idempotency_key=f"appt_wallet:{appt_id}",
+                actor_type="customer",
+                auto_commit=False,
+            )
 
         for s in db_services_to_insert:
             s.appointment_id = appointment.id

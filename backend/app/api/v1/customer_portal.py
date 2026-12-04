@@ -30,6 +30,7 @@ from app.models.loyalty import LoyaltyAccount
 from app.models.payment import Payment
 from app.models.pricing import PricingRule
 from app.models.tenancy import Branch, Organization
+from app.schemas.auth import PasswordResetChallengeResponse
 from app.schemas.customer import normalize_phone_e164
 from app.schemas.customer_portal import (
     CustomerAuthResponse,
@@ -37,13 +38,16 @@ from app.schemas.customer_portal import (
     CustomerBookingServiceLine,
     CustomerBookingTimelineEvent,
     CustomerCouponItem,
+    CustomerForgotPasswordRequest,
     CustomerLoginRequest,
     CustomerProfileResponse,
     CustomerProfileUpdateRequest,
     CustomerRegisterRequest,
+    CustomerResetPasswordRequest,
     CustomerTrackingStep,
 )
 from app.schemas.wallet import WalletSummaryResponse
+from app.services.password_reset_service import PasswordResetService
 from app.services.wallet_service import WalletService
 
 router = APIRouter(prefix="/public/customer", tags=["Customer Portal & Wallet"])
@@ -418,6 +422,41 @@ async def register_customer_account(
     await db.commit()
     await db.refresh(customer)
 
+    return await _issue_customer_auth_response(db, response, customer)
+
+
+async def _find_customer_by_identifier(
+    db: AsyncSession, org_id: uuid.UUID, identifier: str
+) -> Optional[Customer]:
+    """Resolves an active customer record by email address or E.164 phone number."""
+    ident = identifier.strip()
+    if "@" in ident:
+        res = await db.execute(
+            select(Customer).where(
+                Customer.organization_id == org_id,
+                func.lower(Customer.email) == ident.lower(),
+                Customer.deleted_at.is_(None),
+            )
+        )
+        return res.scalar_one_or_none()
+
+    try:
+        normalized_phone = normalize_phone_e164(ident)
+    except Exception:
+        normalized_phone = ident
+    res = await db.execute(
+        select(Customer).where(
+            Customer.organization_id == org_id,
+            Customer.phone_e164 == normalized_phone,
+            Customer.deleted_at.is_(None),
+        )
+    )
+    return res.scalar_one_or_none()
+
+
+async def _issue_customer_auth_response(
+    db: AsyncSession, response: Response, customer: Customer
+) -> CustomerAuthResponse:
     token = create_customer_access_token(
         customer_id=str(customer.id),
         org_id=str(customer.organization_id),
@@ -425,7 +464,6 @@ async def register_customer_account(
     )
     _set_customer_cookie(response, token)
     profile = await _build_customer_profile(db, customer)
-
     return CustomerAuthResponse(
         access_token=token,
         expires_in=CUSTOMER_TOKEN_TTL_SECONDS,
@@ -441,31 +479,7 @@ async def login_customer_account(
 ):
     """Authenticates a salon customer via phone number or email and password."""
     org_id = await _resolve_organization_id(db, payload.branch_id)
-    ident = payload.identifier.strip()
-    customer: Optional[Customer] = None
-
-    if "@" in ident:
-        res = await db.execute(
-            select(Customer).where(
-                Customer.organization_id == org_id,
-                func.lower(Customer.email) == ident.lower(),
-                Customer.deleted_at.is_(None),
-            )
-        )
-        customer = res.scalar_one_or_none()
-    else:
-        try:
-            normalized_phone = normalize_phone_e164(ident)
-        except Exception:
-            normalized_phone = ident
-        res = await db.execute(
-            select(Customer).where(
-                Customer.organization_id == org_id,
-                Customer.phone_e164 == normalized_phone,
-                Customer.deleted_at.is_(None),
-            )
-        )
-        customer = res.scalar_one_or_none()
+    customer = await _find_customer_by_identifier(db, org_id, payload.identifier)
 
     if not customer or not customer.password_hash:
         verify_password(payload.password, _DUMMY_ARGON2_HASH)
@@ -488,19 +502,77 @@ async def login_customer_account(
             status_code=status.HTTP_401_UNAUTHORIZED,
         )
 
-    token = create_customer_access_token(
-        customer_id=str(customer.id),
-        org_id=str(customer.organization_id),
-        phone_e164=customer.phone_e164,
-    )
-    _set_customer_cookie(response, token)
-    profile = await _build_customer_profile(db, customer)
+    return await _issue_customer_auth_response(db, response, customer)
 
-    return CustomerAuthResponse(
-        access_token=token,
-        expires_in=CUSTOMER_TOKEN_TTL_SECONDS,
-        customer=profile,
+
+@router.post("/forgot-password", response_model=PasswordResetChallengeResponse)
+async def forgot_customer_password(
+    payload: CustomerForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Generates a 6-digit OTP reset challenge for a customer phone number or email."""
+    org_id = await _resolve_organization_id(db, payload.branch_id)
+    customer = await _find_customer_by_identifier(db, org_id, payload.identifier)
+
+    challenge = await PasswordResetService.issue_challenge(
+        subject_id=str(customer.id) if customer else None,
+        org_id=str(customer.organization_id) if customer else str(org_id),
+        token_type="customer_pw_reset",
+        current_password_hash=customer.password_hash if customer else None,
+        recipient_email=customer.email if customer else None,
+        recipient_name=customer.full_name if customer else None,
     )
+    return PasswordResetChallengeResponse(**challenge)
+
+
+@router.post("/reset-password", response_model=CustomerAuthResponse)
+async def reset_customer_password(
+    payload: CustomerResetPasswordRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Verifies the OTP challenge, sets the new password, and signs the customer in."""
+    sub, pw_fp, jti, exp_ts = PasswordResetService.verify_challenge(
+        challenge_token=payload.challenge_token,
+        otp=payload.otp,
+        expected_token_type="customer_pw_reset",
+    )
+    try:
+        customer_uuid = uuid.UUID(sub)
+    except ValueError:
+        raise AppException(
+            code="INVALID_RESET_TOKEN",
+            message="Invalid reset verification session.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    res = await db.execute(
+        select(Customer).where(
+            Customer.id == customer_uuid,
+            Customer.deleted_at.is_(None),
+        )
+    )
+    customer = res.scalar_one_or_none()
+    if not customer:
+        raise AppException(
+            code="ACCOUNT_NOT_FOUND",
+            message="Customer account could not be found.",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+
+    PasswordResetService.assert_password_fingerprint(customer.password_hash, pw_fp)
+
+    now_utc = datetime.now(timezone.utc)
+    customer.password_hash = hash_password(payload.new_password)
+    if not customer.referral_code:
+        customer.referral_code = f"REF-{str(customer.id)[:6].upper()}"
+    customer.updated_at = now_utc
+
+    await db.commit()
+    await db.refresh(customer)
+    PasswordResetService.consume_jti(jti, exp_ts)
+
+    return await _issue_customer_auth_response(db, response, customer)
 
 
 @router.post("/logout")

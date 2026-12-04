@@ -63,17 +63,27 @@ export interface CustomerProfileUpdateInput {
   is_sensitive?: boolean;
 }
 
+export interface PasswordResetChallenge {
+  message: string;
+  challenge_token: string;
+  expires_in_seconds: number;
+  delivery_channel: string;
+  dev_otp?: string | null;
+}
+
 interface CustomerAuthContextValue {
   customer: CustomerProfile | null;
   token: string | null;
   isLoading: boolean;
   isAuthModalOpen: boolean;
-  authModalTab: "login" | "register";
+  authModalTab: "login" | "register" | "forgot";
   authNotice: string | null;
-  openAuthModal: (tab?: "login" | "register", redirectTo?: string | null, notice?: string | null) => void;
+  openAuthModal: (tab?: "login" | "register" | "forgot", redirectTo?: string | null, notice?: string | null) => void;
   closeAuthModal: () => void;
   login: (identifier: string, password: string, branchId?: string | null) => Promise<CustomerProfile>;
   register: (data: CustomerRegisterInput) => Promise<CustomerProfile>;
+  requestPasswordReset: (identifier: string, branchId?: string | null) => Promise<PasswordResetChallenge>;
+  confirmPasswordReset: (challengeToken: string, otp: string, newPassword: string) => Promise<CustomerProfile>;
   updateProfile: (patch: CustomerProfileUpdateInput) => Promise<CustomerProfile>;
   refreshProfile: () => Promise<CustomerProfile | null>;
   logout: () => Promise<void>;
@@ -102,7 +112,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
-  const [authModalTab, setAuthModalTab] = useState<"login" | "register">("login");
+  const [authModalTab, setAuthModalTab] = useState<"login" | "register" | "forgot">("login");
   const [pendingRedirectUrl, setPendingRedirectUrl] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
@@ -150,7 +160,7 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
   }, [refreshProfile]);
 
   const openAuthModal = useCallback(
-    (tab: "login" | "register" = "login", redirectTo?: string | null, notice?: string | null) => {
+    (tab: "login" | "register" | "forgot" = "login", redirectTo?: string | null, notice?: string | null) => {
       setAuthModalTab(tab);
       setPendingRedirectUrl(redirectTo || null);
       setAuthNotice(notice || null);
@@ -165,19 +175,8 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
     setAuthNotice(null);
   }, []);
 
-  const login = useCallback(
-    async (identifier: string, password: string, branchId?: string | null): Promise<CustomerProfile> => {
-      const res = await fetch(`${API_BASE_URL}/public/customer/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ identifier, password, branch_id: branchId || null }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.message || err?.detail?.message || "Invalid phone/email or password.");
-      }
-      const data = await res.json();
+  const completeAuthSession = useCallback(
+    (data: { access_token: string; customer: CustomerProfile }): CustomerProfile => {
       setStoredToken(data.access_token);
       setToken(data.access_token);
       setCustomer(data.customer);
@@ -191,6 +190,24 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
       return data.customer;
     },
     [pendingRedirectUrl, router]
+  );
+
+  const login = useCallback(
+    async (identifier: string, password: string, branchId?: string | null): Promise<CustomerProfile> => {
+      const res = await fetch(`${API_BASE_URL}/public/customer/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ identifier, password, branch_id: branchId || null }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.message || err?.detail?.message || "Invalid phone/email or password.");
+      }
+      const data = await res.json();
+      return completeAuthSession(data);
+    },
+    [completeAuthSession]
   );
 
   const register = useCallback(
@@ -206,19 +223,47 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
         throw new Error(err?.message || err?.detail?.message || "Unable to create customer account.");
       }
       const data = await res.json();
-      setStoredToken(data.access_token);
-      setToken(data.access_token);
-      setCustomer(data.customer);
-      const nextUrl = pendingRedirectUrl;
-      setIsAuthModalOpen(false);
-      setPendingRedirectUrl(null);
-      setAuthNotice(null);
-      if (nextUrl) {
-        router.push(nextUrl);
-      }
-      return data.customer;
+      return completeAuthSession(data);
     },
-    [pendingRedirectUrl, router]
+    [completeAuthSession]
+  );
+
+  const requestPasswordReset = useCallback(
+    async (identifier: string, branchId?: string | null): Promise<PasswordResetChallenge> => {
+      const res = await fetch(`${API_BASE_URL}/public/customer/forgot-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier, branch_id: branchId || null }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.message || err?.detail?.message || "Unable to start password reset.");
+      }
+      return await res.json();
+    },
+    []
+  );
+
+  const confirmPasswordReset = useCallback(
+    async (challengeToken: string, otp: string, newPassword: string): Promise<CustomerProfile> => {
+      const res = await fetch(`${API_BASE_URL}/public/customer/reset-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          challenge_token: challengeToken,
+          otp,
+          new_password: newPassword,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.message || err?.detail?.message || "Unable to reset password.");
+      }
+      const data = await res.json();
+      return completeAuthSession(data);
+    },
+    [completeAuthSession]
   );
 
   const updateProfile = useCallback(
@@ -279,6 +324,8 @@ export function CustomerAuthProvider({ children }: { children: React.ReactNode }
         closeAuthModal,
         login,
         register,
+        requestPasswordReset,
+        confirmPasswordReset,
         updateProfile,
         refreshProfile: () => refreshProfile(),
         logout,

@@ -46,6 +46,17 @@ class CustomerLoginRequest(BaseModel):
     branch_id: Optional[uuid.UUID] = None
 
 
+class CustomerForgotPasswordRequest(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=255, description="Phone number or email address")
+    branch_id: Optional[uuid.UUID] = None
+
+
+class CustomerResetPasswordRequest(BaseModel):
+    challenge_token: str = Field(..., min_length=10)
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
 def _validate_profile_image_url(v: Optional[str]) -> Optional[str]:
     if not v or not v.strip():
         return None

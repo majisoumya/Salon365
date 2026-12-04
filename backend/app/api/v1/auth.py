@@ -11,7 +11,11 @@ from app.db.session import get_db
 from app.schemas.auth import (
     LoginRequest,
     LogoutRequest,
+    PasswordResetChallengeResponse,
     RefreshRequest,
+    StaffForgotPasswordRequest,
+    StaffPasswordResetResponse,
+    StaffResetPasswordRequest,
     TokenResponse,
     UserSummary,
 )
@@ -153,3 +157,48 @@ async def get_me(
     current_user: UserSummary = Depends(get_current_user),
 ) -> UserSummary:
     return current_user
+
+
+@router.post(
+    "/forgot-password",
+    response_model=PasswordResetChallengeResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Request Staff Password Reset",
+    description="Generates a time-limited 6-digit OTP reset challenge for a registered staff/owner email.",
+)
+async def forgot_staff_password(
+    payload: StaffForgotPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> PasswordResetChallengeResponse:
+    challenge = await AuthService.request_password_reset(db=db, email=str(payload.email))
+    return PasswordResetChallengeResponse(**challenge)
+
+
+@router.post(
+    "/reset-password",
+    response_model=StaffPasswordResetResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Complete Staff Password Reset",
+    description="Verifies the OTP challenge and updates the staff account password, revoking active sessions.",
+)
+async def reset_staff_password(
+    payload: StaffResetPasswordRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> StaffPasswordResetResponse:
+    client_ip = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    await AuthService.reset_password(
+        db=db,
+        challenge_token=payload.challenge_token,
+        otp=payload.otp,
+        new_password=payload.new_password,
+        ip_address=client_ip,
+        user_agent=user_agent,
+    )
+    clear_refresh_cookie(response)
+    return StaffPasswordResetResponse(
+        status="password_reset",
+        message="Password reset successfully. You can now sign in with your new password.",
+    )

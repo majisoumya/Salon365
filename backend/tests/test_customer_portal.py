@@ -9,7 +9,8 @@ import httpx
 import pytest
 
 from app.core.deps import get_current_customer
-from app.core.security import create_access_token, create_customer_access_token, hash_password
+from app.core.security import create_access_token, create_customer_access_token, hash_password, verify_password
+from app.services.password_reset_service import PasswordResetService
 from app.db.session import get_db
 from app.main import create_app
 from app.models.appointment import (
@@ -313,5 +314,123 @@ async def test_customer_profile_avatar_validation_and_booking_tracking_scope():
         mock_db.execute.side_effect = [_scalar_res(None)]
         res_other = await client.get(f"/api/v1/public/customer/bookings/{uuid.uuid4()}")
         assert res_other.status_code == 404
+
+    app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_customer_forgot_and_reset_password_lifecycle():
+    PasswordResetService.reset_in_memory_state()
+    app = create_app()
+    mock_db = AsyncMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    org_id = uuid.uuid4()
+    cust_id = uuid.uuid4()
+    now_utc = datetime.now(timezone.utc)
+    org = Organization(id=org_id, name="Salon360", slug="salon360")
+    customer = Customer(
+        id=cust_id,
+        organization_id=org_id,
+        full_name="Soumyadip Maji",
+        phone_e164="+918670430881",
+        email="lucifer404mental@gmail.com",
+        source="web",
+        password_hash=hash_password("OldPassword123"),
+        created_at=now_utc,
+        updated_at=now_utc,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Unknown email does not reveal existence or emit dev_otp
+        mock_db.execute.side_effect = [_scalar_res(org), _scalar_res(None)]
+        res_unknown = await client.post(
+            "/api/v1/public/customer/forgot-password",
+            json={"identifier": "nobody@example.com"},
+        )
+        assert res_unknown.status_code == 200
+        assert res_unknown.json()["dev_otp"] is None
+
+        # 2. Known customer receives challenge_token and dev_otp in dev mode
+        mock_db.execute.side_effect = [_scalar_res(org), _scalar_res(customer)]
+        res_req = await client.post(
+            "/api/v1/public/customer/forgot-password",
+            json={"identifier": "lucifer404mental@gmail.com"},
+        )
+        assert res_req.status_code == 200
+        challenge = res_req.json()
+        otp = challenge["dev_otp"]
+        assert otp and len(otp) == 6
+
+        # 3. Wrong OTP attempts trigger 400 and then 429 lockout
+        for attempt in range(5):
+            res_bad = await client.post(
+                "/api/v1/public/customer/reset-password",
+                json={
+                    "challenge_token": challenge["challenge_token"],
+                    "otp": "000000" if otp != "000000" else "999999",
+                    "new_password": "NewPassword456!",
+                },
+            )
+            assert res_bad.status_code == (429 if attempt == 4 else 400)
+
+        # 4. Fresh challenge succeeds, updates password hash, and signs customer in
+        mock_db.execute.side_effect = [_scalar_res(org), _scalar_res(customer)]
+        res_req2 = await client.post(
+            "/api/v1/public/customer/forgot-password",
+            json={"identifier": "lucifer404mental@gmail.com"},
+        )
+        assert res_req2.status_code == 200
+        ch2 = res_req2.json()
+
+        mock_db.execute.side_effect = [
+            _scalar_res(customer),  # lookup in reset-password
+            _scalar_res(None),      # _build_customer_profile -> wallet
+            _scalar_res(None),      # pref
+            _scalar_res(None),      # loyalty
+            _scalar_res(0),         # total_bookings
+            _scalar_res(0),         # upcoming
+        ]
+        res_ok = await client.post(
+            "/api/v1/public/customer/reset-password",
+            json={
+                "challenge_token": ch2["challenge_token"],
+                "otp": ch2["dev_otp"],
+                "new_password": "NewPassword456!",
+            },
+        )
+        assert res_ok.status_code == 200
+        assert res_ok.json()["access_token"]
+        assert verify_password("NewPassword456!", customer.password_hash) is True
+        assert verify_password("OldPassword123", customer.password_hash) is False
+
+        # 5. Replaying same challenge token fails
+        res_replay = await client.post(
+            "/api/v1/public/customer/reset-password",
+            json={
+                "challenge_token": ch2["challenge_token"],
+                "otp": ch2["dev_otp"],
+                "new_password": "AnotherPassword789!",
+            },
+        )
+        assert res_replay.status_code == 400
+
+        # 6. Staff reset token must NOT be accepted on customer endpoint
+        staff_ch = await PasswordResetService.issue_challenge(
+            subject_id=str(cust_id),
+            org_id=str(org_id),
+            token_type="staff_pw_reset",
+            current_password_hash=customer.password_hash,
+        )
+        res_cross = await client.post(
+            "/api/v1/public/customer/reset-password",
+            json={
+                "challenge_token": staff_ch["challenge_token"],
+                "otp": staff_ch["dev_otp"],
+                "new_password": "CrossDomainAttempt",
+            },
+        )
+        assert res_cross.status_code == 400
 
     app.dependency_overrides.clear()

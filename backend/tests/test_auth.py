@@ -1,12 +1,17 @@
 """Comprehensive Unit and Integration Tests for Staff Authentication."""
 
+from unittest.mock import AsyncMock, MagicMock
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.errors import AppException
+from app.db.session import get_db
+from app.main import create_app
+from app.services.password_reset_service import PasswordResetService
 from app.core.security import (
     create_access_token,
     decode_access_token,
@@ -160,3 +165,75 @@ def test_logout_endpoint_clears_cookie(client: TestClient):
     res = client.post("/api/v1/auth/logout", json={})
     assert res.status_code == 200
     assert res.json()["status"] == "logged_out"
+
+
+@pytest.mark.asyncio
+async def test_staff_forgot_and_reset_password_flow():
+    """Verify staff OTP password reset clears lockouts, revokes sessions, and rejects cross-domain tokens."""
+    PasswordResetService.reset_in_memory_state()
+    app = create_app()
+    mock_db = AsyncMock()
+    mock_db.add = MagicMock()
+    app.dependency_overrides[get_db] = lambda: mock_db
+
+    user_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    user = User(
+        id=user_id,
+        organization_id=org_id,
+        email="owner@salon360.com",
+        password_hash=hash_password("OldOwnerPass!1"),
+        full_name="Rajesh Verma",
+        is_active=True,
+        failed_login_count=5,
+        locked_until=datetime.now(timezone.utc) + timedelta(minutes=10),
+    )
+
+    user_res = MagicMock()
+    user_res.scalar_one_or_none.return_value = user
+    revoke_res = MagicMock()
+    mock_db.execute.side_effect = [user_res, user_res, revoke_res]
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        res_req = await client.post(
+            "/api/v1/auth/forgot-password",
+            json={"email": "owner@salon360.com"},
+        )
+        assert res_req.status_code == 200
+        challenge = res_req.json()
+        assert challenge["dev_otp"]
+
+        res_reset = await client.post(
+            "/api/v1/auth/reset-password",
+            json={
+                "challenge_token": challenge["challenge_token"],
+                "otp": challenge["dev_otp"],
+                "new_password": "NewOwnerPass!2026",
+            },
+        )
+        assert res_reset.status_code == 200
+        assert res_reset.json()["status"] == "password_reset"
+        assert verify_password("NewOwnerPass!2026", user.password_hash) is True
+        assert user.failed_login_count == 0
+        assert user.locked_until is None
+        assert mock_db.add.called
+
+        # Reject customer reset token on staff endpoint
+        cust_ch = await PasswordResetService.issue_challenge(
+            subject_id=str(user_id),
+            org_id=str(org_id),
+            token_type="customer_pw_reset",
+            current_password_hash=user.password_hash,
+        )
+        res_cross = await client.post(
+            "/api/v1/auth/reset-password",
+            json={
+                "challenge_token": cust_ch["challenge_token"],
+                "otp": cust_ch["dev_otp"],
+                "new_password": "CrossDomainAttempt!",
+            },
+        )
+        assert res_cross.status_code == 400
+
+    app.dependency_overrides.clear()

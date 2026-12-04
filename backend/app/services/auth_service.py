@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Set, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -20,6 +20,7 @@ from app.core.security import (
 from app.models.audit import AuditLog
 from app.models.identity import Permission, RefreshToken, Role, User, UserBranchRole
 from app.schemas.auth import RoleBranchAssignment, UserSummary
+from app.services.password_reset_service import PasswordResetService
 
 
 class AuthService:
@@ -324,3 +325,80 @@ class AuthService:
             roles=role_assignments,
             permissions=sorted(list(permissions_set)),
         )
+
+    @staticmethod
+    async def request_password_reset(db: AsyncSession, email: str) -> dict:
+        """Issues an OTP reset challenge for an active staff/admin user without enumerating accounts."""
+        stmt = select(User).where(func.lower(User.email) == email.lower().strip())
+        res = await db.execute(stmt)
+        user = res.scalar_one_or_none()
+
+        is_eligible = bool(user and user.is_active and user.deleted_at is None)
+        return await PasswordResetService.issue_challenge(
+            subject_id=str(user.id) if is_eligible and user else None,
+            org_id=str(user.organization_id) if is_eligible and user else None,
+            token_type="staff_pw_reset",
+            current_password_hash=user.password_hash if is_eligible and user else None,
+            recipient_email=user.email if is_eligible and user else None,
+            recipient_name=user.full_name if is_eligible and user else None,
+        )
+
+    @staticmethod
+    async def reset_password(
+        db: AsyncSession,
+        challenge_token: str,
+        otp: str,
+        new_password: str,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        """Verifies OTP challenge, updates staff password, clears lockouts, and revokes active refresh sessions."""
+        sub, pw_fp, jti, exp_ts = PasswordResetService.verify_challenge(
+            challenge_token=challenge_token,
+            otp=otp,
+            expected_token_type="staff_pw_reset",
+        )
+        try:
+            user_uuid = uuid.UUID(sub)
+        except ValueError:
+            raise AppException(code="INVALID_RESET_TOKEN", message="Invalid reset session.", status_code=400)
+
+        res = await db.execute(select(User).where(User.id == user_uuid))
+        user = res.scalar_one_or_none()
+        if not user or not user.is_active or user.deleted_at is not None:
+            raise AppException(
+                code="INACTIVE_ACCOUNT",
+                message="Account is not active or could not be found.",
+                status_code=403,
+            )
+
+        PasswordResetService.assert_password_fingerprint(user.password_hash, pw_fp)
+
+        now = datetime.now(timezone.utc)
+        user.password_hash = hash_password(new_password)
+        user.failed_login_count = 0
+        user.locked_until = None
+
+        await db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+
+        db.add(
+            AuditLog(
+                organization_id=user.organization_id,
+                actor_type="user",
+                actor_id=str(user.id),
+                action="auth.password_reset",
+                entity_type="user",
+                entity_id=str(user.id),
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
+        )
+        await db.commit()
+        PasswordResetService.consume_jti(jti, exp_ts)
+
+        from app.core.cache import app_cache
+        app_cache.delete(f"auth:profile:{user.id}")

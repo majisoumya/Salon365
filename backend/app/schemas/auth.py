@@ -75,3 +75,29 @@ class RefreshRequest(BaseModel):
 
 class LogoutRequest(BaseModel):
     refresh_token: Optional[str] = Field(default=None, description="Refresh token to revoke if not in cookie")
+
+
+class PasswordResetChallengeResponse(BaseModel):
+    message: str
+    challenge_token: str
+    expires_in_seconds: int
+    delivery_channel: str
+    dev_otp: Optional[str] = Field(
+        default=None,
+        description="Exposed only in non-production environments when SMTP is unconfigured.",
+    )
+
+
+class StaffForgotPasswordRequest(BaseModel):
+    email: EmailStr = Field(..., description="Registered staff or owner work email")
+
+
+class StaffResetPasswordRequest(BaseModel):
+    challenge_token: str = Field(..., min_length=10)
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class StaffPasswordResetResponse(BaseModel):
+    status: str = Field(default="password_reset")
+    message: str

@@ -39,14 +39,18 @@ async def calculate_quote(
     if user and user.organization_id:
         org_id = user.organization_id
     else:
-        # Determine organization from branch
-        branch_res = await db.execute(
-            select(Branch).where(Branch.id == request.branch_id, Branch.is_active == True)
-        )
-        branch = branch_res.scalar_one_or_none()
-        if not branch:
-            raise NotFoundError(f"Branch '{request.branch_id}' not found or inactive.")
-        org_id = branch.organization_id
+        from app.core.cache import cached_fetch
+
+        async def _get_branch_org():
+            branch_res = await db.execute(
+                select(Branch).where(Branch.id == request.branch_id, Branch.is_active == True)
+            )
+            branch = branch_res.scalar_one_or_none()
+            if not branch:
+                raise NotFoundError(f"Branch '{request.branch_id}' not found or inactive.")
+            return branch.organization_id
+
+        org_id = await cached_fetch(db, f"branch:org:{request.branch_id}", 60.0, _get_branch_org)
 
     return await PricingService.calculate_quote(
         db=db,
@@ -115,6 +119,8 @@ async def create_pricing_rule(
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
+    from app.core.cache import app_cache
+    app_cache.invalidate_prefix("pricing:")
     return rule
 
 
@@ -142,6 +148,8 @@ async def update_pricing_rule(
 
     await db.commit()
     await db.refresh(rule)
+    from app.core.cache import app_cache
+    app_cache.invalidate_prefix("pricing:")
     return rule
 
 
@@ -164,4 +172,6 @@ async def delete_pricing_rule(
 
     await db.delete(rule)
     await db.commit()
+    from app.core.cache import app_cache
+    app_cache.invalidate_prefix("pricing:")
     return None

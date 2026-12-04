@@ -37,11 +37,16 @@ async def get_cancellation_policy(
     if user and user.organization_id:
         org_id = user.organization_id
     elif branch_id:
-        br_res = await db.execute(select(Branch).where(Branch.id == branch_id, Branch.is_active == True))
-        br = br_res.scalar_one_or_none()
-        if not br:
-            raise NotFoundError(f"Branch '{branch_id}' not found.")
-        org_id = br.organization_id
+        from app.core.cache import cached_fetch
+
+        async def _get_branch_org():
+            br_res = await db.execute(select(Branch).where(Branch.id == branch_id, Branch.is_active == True))
+            br = br_res.scalar_one_or_none()
+            if not br:
+                raise NotFoundError(f"Branch '{branch_id}' not found.")
+            return br.organization_id
+
+        org_id = await cached_fetch(db, f"branch:org:{branch_id}", 60.0, _get_branch_org)
     else:
         raise NotFoundError("branch_id is required when requesting policy publicly.")
 

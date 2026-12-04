@@ -14,11 +14,13 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cached_fetch
 from app.core.errors import AppException, NotFoundError
 from app.models.catalog import BranchService, Service
 from app.models.pricing import PricingRule
@@ -61,17 +63,23 @@ class PricingService:
         """
         now_utc = request.as_of or datetime.now(timezone.utc)
 
-        # 1. Fetch Branch & Timezone
-        branch_res = await db.execute(
-            select(Branch).where(
-                Branch.id == request.branch_id,
-                Branch.organization_id == organization_id,
-                Branch.is_active == True,
+        # 1. Fetch Branch & Timezone (30s TTL cached for real DB sessions)
+        async def _load_branch():
+            branch_res = await db.execute(
+                select(Branch).where(
+                    Branch.id == request.branch_id,
+                    Branch.organization_id == organization_id,
+                    Branch.is_active == True,
+                )
             )
+            br = branch_res.scalar_one_or_none()
+            if not br:
+                raise NotFoundError(f"Branch '{request.branch_id}' not found or inactive.")
+            return SimpleNamespace(name=br.name, timezone=br.timezone)
+
+        branch = await cached_fetch(
+            db, f"pricing:branch:{organization_id}:{request.branch_id}", 30.0, _load_branch
         )
-        branch = branch_res.scalar_one_or_none()
-        if not branch:
-            raise NotFoundError(f"Branch '{request.branch_id}' not found or inactive.")
 
         try:
             tz = ZoneInfo(branch.timezone or "Asia/Kolkata")
@@ -87,37 +95,53 @@ class PricingService:
         service_ids_in_quote: List[str] = []
 
         for item in request.services:
-            bs_res = await db.execute(
-                select(BranchService)
-                .options(selectinload(BranchService.service))
-                .where(
-                    BranchService.branch_id == request.branch_id,
-                    BranchService.service_id == item.service_id,
-                    BranchService.is_active == True,
+            async def _load_bs(svc_id=item.service_id):
+                bs_res = await db.execute(
+                    select(BranchService)
+                    .options(selectinload(BranchService.service))
+                    .where(
+                        BranchService.branch_id == request.branch_id,
+                        BranchService.service_id == svc_id,
+                        BranchService.is_active == True,
+                    )
                 )
-            )
-            bs = bs_res.scalar_one_or_none()
-            if not bs or not bs.service.is_active:
-                raise NotFoundError(f"Service with ID '{item.service_id}' is not active at this branch.")
+                bs_row = bs_res.scalar_one_or_none()
+                if not bs_row or not bs_row.service.is_active:
+                    raise NotFoundError(f"Service with ID '{svc_id}' is not active at this branch.")
+                return SimpleNamespace(
+                    base_price=bs_row.base_price or getattr(bs_row.service, "default_price", Decimal("0.00")),
+                    duration_min=bs_row.duration_min or bs_row.service.default_duration_min,
+                    advance_type=bs_row.advance_type,
+                    advance_value=bs_row.advance_value,
+                    service_name=bs_row.service.name,
+                )
 
-            base_price = bs.base_price or getattr(bs.service, "default_price", Decimal("0.00"))
-            duration_min = bs.duration_min or bs.service.default_duration_min
+            bs_info = await cached_fetch(
+                db, f"pricing:bs:{request.branch_id}:{item.service_id}", 30.0, _load_bs
+            )
+
+            base_price = bs_info.base_price
+            duration_min = bs_info.duration_min
 
             # Calculate advance requirement for this service line
             line_advance = Decimal("0.00")
-            if bs.advance_type == "fixed" and bs.advance_value:
-                line_advance = min(bs.advance_value, base_price)
+            if bs_info.advance_type == "fixed" and bs_info.advance_value:
+                line_advance = min(bs_info.advance_value, base_price)
                 fixed_advance_total += line_advance
-            elif bs.advance_type == "percent" and bs.advance_value:
-                line_advance = round_curr((base_price * bs.advance_value) / Decimal("100.00"))
+            elif bs_info.advance_type == "percent" and bs_info.advance_value:
+                line_advance = round_curr((base_price * bs_info.advance_value) / Decimal("100.00"))
                 percent_advance_raw += line_advance
 
             staff_name: Optional[str] = None
             if item.staff_id:
-                st_res = await db.execute(select(Staff).where(Staff.id == item.staff_id))
-                st = st_res.scalar_one_or_none()
-                if st:
-                    staff_name = st.display_name
+                async def _load_staff_name(st_id=item.staff_id):
+                    st_res = await db.execute(select(Staff).where(Staff.id == st_id))
+                    st = st_res.scalar_one_or_none()
+                    return st.display_name if st else None
+
+                staff_name = await cached_fetch(
+                    db, f"pricing:staff_name:{item.staff_id}", 30.0, _load_staff_name
+                )
 
             subtotal += base_price
             service_ids_in_quote.append(str(item.service_id))
@@ -128,7 +152,7 @@ class PricingService:
             line_items.append(
                 QuoteLineItem(
                     service_id=item.service_id,
-                    service_name=bs.service.name,
+                    service_name=bs_info.service_name,
                     staff_id=item.staff_id,
                     staff_name=staff_name,
                     base_price=round_curr(base_price),
@@ -150,21 +174,41 @@ class PricingService:
             max(0.0, (earliest_start - now_utc).total_seconds() / 3600.0)
         )
 
-        # 4. Fetch Active Pricing Rules (Branch-specific + Org-wide)
-        rules_query = (
-            select(PricingRule)
-            .where(
-                PricingRule.organization_id == organization_id,
-                or_(
-                    PricingRule.branch_id.is_(None),
-                    PricingRule.branch_id == request.branch_id,
-                ),
-                PricingRule.is_active == True,
+        # 4. Fetch Active Pricing Rules (Branch-specific + Org-wide, 30s TTL cached)
+        async def _load_rules():
+            rules_query = (
+                select(PricingRule)
+                .where(
+                    PricingRule.organization_id == organization_id,
+                    or_(
+                        PricingRule.branch_id.is_(None),
+                        PricingRule.branch_id == request.branch_id,
+                    ),
+                    PricingRule.is_active == True,
+                )
+                .order_by(PricingRule.priority.desc(), PricingRule.created_at.asc())
             )
-            .order_by(PricingRule.priority.desc(), PricingRule.created_at.asc())
+            rules_res = await db.execute(rules_query)
+            return [
+                SimpleNamespace(
+                    id=r.id,
+                    name=r.name,
+                    rule_type=r.rule_type,
+                    description=r.description,
+                    conditions=dict(r.conditions or {}),
+                    adjustment_type=r.adjustment_type,
+                    adjustment_value=r.adjustment_value,
+                    max_adjustment=r.max_adjustment,
+                    stackable=r.stackable,
+                    valid_from=r.valid_from,
+                    valid_to=r.valid_to,
+                )
+                for r in rules_res.scalars().all()
+            ]
+
+        all_rules = await cached_fetch(
+            db, f"pricing:rules:{organization_id}:{request.branch_id}", 30.0, _load_rules
         )
-        rules_res = await db.execute(rules_query)
-        all_rules = rules_res.scalars().all()
 
         # Filter by valid date ranges
         active_rules: List[PricingRule] = []

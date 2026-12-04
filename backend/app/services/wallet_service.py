@@ -95,7 +95,27 @@ class WalletService:
         as_of: Optional[datetime] = None,
     ) -> Decimal:
         """Returns spendable balance across active non-expired credit lots."""
+        from app.core.cache import is_cacheable_db
+
         now_utc = as_of or datetime.now(timezone.utc)
+        if is_cacheable_db(db):
+            sum_stmt = (
+                select(func.coalesce(func.sum(WalletTransaction.remaining_amount), Decimal("0.00")))
+                .select_from(WalletTransaction)
+                .join(Wallet, Wallet.id == WalletTransaction.wallet_id)
+                .where(
+                    Wallet.organization_id == organization_id,
+                    Wallet.customer_id == customer_id,
+                    WalletTransaction.remaining_amount > Decimal("0.00"),
+                    or_(
+                        WalletTransaction.expires_at.is_(None),
+                        WalletTransaction.expires_at > now_utc,
+                    ),
+                )
+            )
+            total = (await db.execute(sum_stmt)).scalar_one()
+            return _round_curr(Decimal(str(total or "0.00")))
+
         wallet_res = await db.execute(
             select(Wallet).where(
                 Wallet.organization_id == organization_id,

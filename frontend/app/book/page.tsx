@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useMemo, useCallback } from "react";
+import React, { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -560,69 +560,298 @@ export default function CustomerBookingPage() {
   // --------------------------------------------------------------------------
   // DYNAMIC PRICING QUOTE, WALLET & POLICY CALCULATION
   // --------------------------------------------------------------------------
+  type WalletEligibilityData = {
+    customer_id?: string | null;
+    available_balance: string;
+    wallet_auto_apply: boolean;
+  };
+  type CancellationPolicySummaryData = {
+    windows: { hours_before_min: number; outcome: string; credit_percent: number }[];
+    credit_validity_days: number;
+  };
+  const policyCacheRef = useRef<Record<string, CancellationPolicySummaryData>>({});
+  const walletCacheRef = useRef<Record<string, WalletEligibilityData>>({});
+  const quoteCacheRef = useRef<Record<string, QuoteData>>({});
+  const quoteAbortRef = useRef<AbortController | null>(null);
+
+  // Clear stale quote only when core appointment selection changes (not on wallet/promo toggles)
+  useEffect(() => {
+    setQuote(null);
+  }, [selectedBranchId, selectedService?.id, selectedSlot?.start_at]);
+
+  // Silent background prefetch of branch cancellation policy & customer wallet eligibility before Step 4
+  useEffect(() => {
+    if (!selectedBranchId) return;
+    const phoneForWallet = (clientForm.phone.trim() || customer?.phone_e164 || "").trim();
+    const walletKey = `${selectedBranchId}:${phoneForWallet}`;
+
+    if (!policyCacheRef.current[selectedBranchId]) {
+      fetch(`${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranchId}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) {
+            policyCacheRef.current[selectedBranchId] = data;
+            setCancellationPolicySummary(data);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (phoneForWallet.length >= 7 && !walletCacheRef.current[walletKey]) {
+      fetch(
+        `${API_BASE_URL}/wallets/public/eligibility?branch_id=${selectedBranchId}&phone=${encodeURIComponent(
+          phoneForWallet
+        )}`
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) {
+            walletCacheRef.current[walletKey] = data;
+            setWalletEligibility(data);
+          }
+        })
+        .catch(() => {});
+    } else if (phoneForWallet.length < 7 && customer) {
+      setWalletEligibility({
+        customer_id: customer.id,
+        available_balance: customer.wallet_balance || "0.00",
+        wallet_auto_apply: true,
+      });
+    }
+  }, [selectedBranchId, clientForm.phone, customer]);
+
+  const buildQuoteCacheKey = useCallback(
+    (resolvedCustomerId: string | undefined, useWallet: boolean, promo: string | null) => {
+      if (!selectedBranchId || !selectedService || !selectedSlot) return null;
+      return `${selectedBranchId}:${selectedService.id}:${selectedSlot.staff_id}:${selectedSlot.start_at}:${
+        resolvedCustomerId || "anon"
+      }:${useWallet ? "1" : "0"}:${promo || ""}`;
+    },
+    [selectedBranchId, selectedService, selectedSlot]
+  );
+
   const fetchQuote = useCallback(async () => {
     if (!selectedBranchId || !selectedService || !selectedSlot) return;
 
-    setIsLoadingQuote(true);
-    try {
-      let resolvedCustomerId: string | undefined = customer?.id;
-      const phoneForWallet = (clientForm.phone.trim() || customer?.phone_e164 || "").trim();
-      if (phoneForWallet.length >= 7) {
-        const walRes = await fetch(
-          `${API_BASE_URL}/wallets/public/eligibility?branch_id=${selectedBranchId}&phone=${encodeURIComponent(
-            phoneForWallet
-          )}`
-        );
-        if (walRes.ok) {
-          const walData = await walRes.json();
-          setWalletEligibility(walData);
-          if (walData.customer_id) resolvedCustomerId = walData.customer_id;
-        }
-      } else if (customer) {
-        setWalletEligibility({
-          customer_id: customer.id,
-          available_balance: customer.wallet_balance || "0.00",
-          wallet_auto_apply: true,
-        });
-      }
+    const phoneForWallet = (clientForm.phone.trim() || customer?.phone_e164 || "").trim();
+    const walletKey = `${selectedBranchId}:${phoneForWallet}`;
+    const cachedPolicy = policyCacheRef.current[selectedBranchId];
+    const cachedWallet = phoneForWallet.length >= 7 ? walletCacheRef.current[walletKey] : undefined;
 
-      const polRes = await fetch(`${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranchId}`);
-      if (polRes.ok) {
-        setCancellationPolicySummary(await polRes.json());
-      }
-
-      setPromoError(null);
-      const res = await fetch(`${API_BASE_URL}/pricing/quote`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          branch_id: selectedBranchId,
-          customer_id: resolvedCustomerId,
-          use_wallet: Boolean(resolvedCustomerId && useWalletCredit),
-          promo_code: appliedPromoCode || null,
-          services: [
-            {
-              service_id: selectedService.id,
-              staff_id: selectedSlot.staff_id,
-              starts_at: selectedSlot.start_at,
-            },
-          ],
-        }),
+    if (cachedPolicy) {
+      setCancellationPolicySummary(cachedPolicy);
+    }
+    if (cachedWallet) {
+      setWalletEligibility(cachedWallet);
+    } else if (phoneForWallet.length < 7 && customer) {
+      setWalletEligibility({
+        customer_id: customer.id,
+        available_balance: customer.wallet_balance || "0.00",
+        wallet_auto_apply: true,
       });
-      if (res.ok) {
-        const quoteRes = await res.json();
-        setQuote(quoteRes);
-      } else if (appliedPromoCode) {
+    }
+
+    const immediateCustomerId = customer?.id ?? cachedWallet?.customer_id ?? undefined;
+    const walletKnown = Boolean(customer?.id || cachedWallet || phoneForWallet.length < 7);
+    const walletReady = phoneForWallet.length < 7 || Boolean(cachedWallet);
+    const immediateQuoteKey = walletKnown
+      ? buildQuoteCacheKey(
+          immediateCustomerId,
+          Boolean(immediateCustomerId && useWalletCredit),
+          appliedPromoCode || null
+        )
+      : null;
+
+    if (immediateQuoteKey && quoteCacheRef.current[immediateQuoteKey] && cachedPolicy && walletReady) {
+      setPromoError(null);
+      setQuote(quoteCacheRef.current[immediateQuoteKey]);
+      setIsLoadingQuote(false);
+      return;
+    }
+
+    quoteAbortRef.current?.abort();
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
+
+    setIsLoadingQuote(true);
+    setPromoError(null);
+
+    try {
+      const requestQuote = async (custId: string | undefined) => {
+        const useWal = Boolean(custId && useWalletCredit);
+        const promo = appliedPromoCode || null;
+        const qKey = buildQuoteCacheKey(custId, useWal, promo);
+        if (qKey && quoteCacheRef.current[qKey]) {
+          return { ok: true as const, data: quoteCacheRef.current[qKey], errData: null };
+        }
+        const res = await fetch(`${API_BASE_URL}/pricing/quote`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            branch_id: selectedBranchId,
+            customer_id: custId,
+            use_wallet: useWal,
+            promo_code: promo,
+            services: [
+              {
+                service_id: selectedService.id,
+                staff_id: selectedSlot.staff_id,
+                starts_at: selectedSlot.start_at,
+              },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data: QuoteData = await res.json();
+          if (qKey) quoteCacheRef.current[qKey] = data;
+          return { ok: true as const, data, errData: null };
+        }
         const errData = await res.json().catch(() => null);
-        setPromoError(errData?.detail?.message || errData?.detail || "Invalid or ineligible promo code.");
-        setAppliedPromoCode(null);
+        return { ok: false as const, data: null, errData };
+      };
+
+      const policyPromise = cachedPolicy
+        ? Promise.resolve(cachedPolicy)
+        : fetch(`${API_BASE_URL}/cancellations/policy?branch_id=${selectedBranchId}`, {
+            signal: controller.signal,
+          }).then(async (r) => {
+            if (!r.ok) return null;
+            const polData: CancellationPolicySummaryData = await r.json();
+            policyCacheRef.current[selectedBranchId] = polData;
+            return polData;
+          });
+
+      const walletPromise =
+        phoneForWallet.length >= 7 && !cachedWallet
+          ? fetch(
+              `${API_BASE_URL}/wallets/public/eligibility?branch_id=${selectedBranchId}&phone=${encodeURIComponent(
+                phoneForWallet
+              )}`,
+              { signal: controller.signal }
+            ).then(async (r) => {
+              if (!r.ok) return null;
+              const walData: WalletEligibilityData = await r.json();
+              walletCacheRef.current[walletKey] = walData;
+              return walData;
+            })
+          : Promise.resolve(cachedWallet ?? null);
+
+      // Run all independent calls concurrently. When customer.id is known (or cached),
+      // /pricing/quote starts immediately in parallel with policy/wallet instead of waiting!
+      if (immediateCustomerId || phoneForWallet.length < 7) {
+        const [polData, walData, quoteOutcome] = await Promise.all([
+          policyPromise,
+          walletPromise,
+          requestQuote(immediateCustomerId),
+        ]);
+        if (controller.signal.aborted) return;
+        if (polData && !cachedPolicy) setCancellationPolicySummary(polData);
+        if (walData && !cachedWallet) setWalletEligibility(walData);
+
+        if (quoteOutcome.ok && quoteOutcome.data) {
+          setQuote(quoteOutcome.data);
+        } else if (appliedPromoCode) {
+          setPromoError(
+            quoteOutcome.errData?.detail?.message ||
+              quoteOutcome.errData?.detail ||
+              "Invalid or ineligible promo code."
+          );
+          setAppliedPromoCode(null);
+        }
+      } else {
+        const [polData, walData] = await Promise.all([policyPromise, walletPromise]);
+        if (controller.signal.aborted) return;
+        if (polData && !cachedPolicy) setCancellationPolicySummary(polData);
+        if (walData && !cachedWallet) setWalletEligibility(walData);
+
+        const resolvedId = walData?.customer_id || undefined;
+        const quoteOutcome = await requestQuote(resolvedId);
+        if (controller.signal.aborted) return;
+
+        if (quoteOutcome.ok && quoteOutcome.data) {
+          setQuote(quoteOutcome.data);
+        } else if (appliedPromoCode) {
+          setPromoError(
+            quoteOutcome.errData?.detail?.message ||
+              quoteOutcome.errData?.detail ||
+              "Invalid or ineligible promo code."
+          );
+          setAppliedPromoCode(null);
+        }
       }
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       console.error("Quote calculation error", err);
     } finally {
-      setIsLoadingQuote(false);
+      if (quoteAbortRef.current === controller) {
+        setIsLoadingQuote(false);
+      }
     }
-  }, [selectedBranchId, selectedService, selectedSlot, clientForm.phone, customer, useWalletCredit, appliedPromoCode]);
+  }, [
+    selectedBranchId,
+    selectedService,
+    selectedSlot,
+    clientForm.phone,
+    customer,
+    useWalletCredit,
+    appliedPromoCode,
+    buildQuoteCacheKey,
+  ]);
+
+  // Silent quote prefetch while user is on Step 3 (contact details) so Step 4 renders pricing instantly
+  useEffect(() => {
+    if (currentStep !== 3 || !selectedBranchId || !selectedService || !selectedSlot) return;
+    const phoneForWallet = (clientForm.phone.trim() || customer?.phone_e164 || "").trim();
+    const walletKey = `${selectedBranchId}:${phoneForWallet}`;
+    const custId = customer?.id ?? walletCacheRef.current[walletKey]?.customer_id ?? undefined;
+    if (!custId && phoneForWallet.length >= 7) return;
+
+    const useWal = Boolean(custId && useWalletCredit);
+    const promo = appliedPromoCode || null;
+    const qKey = buildQuoteCacheKey(custId, useWal, promo);
+    if (!qKey || quoteCacheRef.current[qKey]) return;
+
+    const controller = new AbortController();
+    fetch(`${API_BASE_URL}/pricing/quote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        branch_id: selectedBranchId,
+        customer_id: custId,
+        use_wallet: useWal,
+        promo_code: promo,
+        services: [
+          {
+            service_id: selectedService.id,
+            staff_id: selectedSlot.staff_id,
+            starts_at: selectedSlot.start_at,
+          },
+        ],
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: QuoteData | null) => {
+        if (data && !controller.signal.aborted) {
+          quoteCacheRef.current[qKey] = data;
+          setQuote(data);
+        }
+      })
+      .catch(() => {});
+
+    return () => controller.abort();
+  }, [
+    currentStep,
+    selectedBranchId,
+    selectedService,
+    selectedSlot,
+    clientForm.phone,
+    customer,
+    useWalletCredit,
+    appliedPromoCode,
+    buildQuoteCacheKey,
+  ]);
 
   const handleValidateReferral = async () => {
     if (!selectedBranchId || !referralCode.trim()) return;
@@ -1695,12 +1924,18 @@ export default function CustomerBookingPage() {
 
                 {/* Price Ledger */}
                 <div className="space-y-2 pt-1 text-xs">
-                  {isLoadingQuote ? (
+                  {isLoadingQuote && !quote ? (
                     <div className="py-2 text-center text-muted-foreground animate-pulse">
                       Calculating real-time discounts & pricing rules...
                     </div>
                   ) : (
                     <>
+                      {isLoadingQuote && (
+                        <div className="flex items-center justify-end gap-1.5 text-[11px] text-primary animate-pulse">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>Updating pricing...</span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between text-muted-foreground">
                         <span>Base Catalog Price:</span>
                         <span>₹{quote?.subtotal || selectedService.base_price}</span>

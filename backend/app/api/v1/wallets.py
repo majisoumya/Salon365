@@ -38,12 +38,18 @@ async def get_public_wallet_eligibility(
     Lightweight booking checkout check: checks whether a returning phone number holds
     spendable wallet credit at the salon organization without exposing full ledger history.
     """
-    branch_res = await db.execute(
-        select(Branch).where(Branch.id == branch_id, Branch.is_active == True)
-    )
-    branch = branch_res.scalar_one_or_none()
-    if not branch:
-        raise NotFoundError(f"Branch '{branch_id}' not found.")
+    from app.core.cache import cached_fetch
+
+    async def _get_branch_org():
+        branch_res = await db.execute(
+            select(Branch).where(Branch.id == branch_id, Branch.is_active == True)
+        )
+        branch = branch_res.scalar_one_or_none()
+        if not branch:
+            raise NotFoundError(f"Branch '{branch_id}' not found.")
+        return branch.organization_id
+
+    branch_org_id = await cached_fetch(db, f"branch:org:{branch_id}", 60.0, _get_branch_org)
 
     try:
         normalized_phone = normalize_phone_e164(phone)
@@ -58,14 +64,14 @@ async def get_public_wallet_eligibility(
 
     cust_res = await db.execute(
         select(Customer).where(
-            Customer.organization_id == branch.organization_id,
+            Customer.organization_id == branch_org_id,
             Customer.phone_e164 == normalized_phone,
             Customer.deleted_at.is_(None),
         )
     )
     customer = cust_res.scalar_one_or_none()
     policy = await CancellationService.get_policy(
-        db=db, organization_id=branch.organization_id, branch_id=branch_id
+        db=db, organization_id=branch_org_id, branch_id=branch_id
     )
 
     if not customer:
@@ -78,7 +84,7 @@ async def get_public_wallet_eligibility(
         }
 
     available = await WalletService.get_available_balance(
-        db=db, organization_id=branch.organization_id, customer_id=customer.id
+        db=db, organization_id=branch_org_id, customer_id=customer.id
     )
     return {
         "customer_found": True,

@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.customer import Customer, CustomerNote, CustomerPreference
@@ -57,6 +58,36 @@ class CustomerService:
         user: Optional[UserSummary] = None,
     ) -> List[CustomerSummaryResponse]:
         """Lists and searches customer profiles within the organization."""
+        cache_key = (
+            f"customers:list:{organization_id}:{user_scope_key(user)}:{search}:"
+            f"{preferred_branch_id}:{marketing_opt_in}:{gender}:{limit}:{offset}"
+        )
+
+        async def _load() -> List[CustomerSummaryResponse]:
+            return await CustomerService._query_customers(
+                db=db,
+                organization_id=organization_id,
+                search=search,
+                preferred_branch_id=preferred_branch_id,
+                marketing_opt_in=marketing_opt_in,
+                gender=gender,
+                limit=limit,
+                offset=offset,
+            )
+
+        return await cached_fetch(db, cache_key, 20.0, _load)
+
+    @staticmethod
+    async def _query_customers(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        search: Optional[str] = None,
+        preferred_branch_id: Optional[uuid.UUID] = None,
+        marketing_opt_in: Optional[bool] = None,
+        gender: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[CustomerSummaryResponse]:
         stmt = (
             select(
                 Customer,
@@ -351,7 +382,7 @@ class CustomerService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "customers:", "reports:")
         await db.refresh(customer)
 
         b_name = customer.preferred_branch.name if customer.preferred_branch else None
@@ -465,7 +496,7 @@ class CustomerService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "customers:", "reports:")
         await db.refresh(cust)
 
         b_name = cust.preferred_branch.name if cust.preferred_branch else None
@@ -538,7 +569,7 @@ class CustomerService:
                 after_state={"full_name": cust.full_name, "soft_deleted": True},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "customers:", "reports:")
 
     # =========================================================================
     # PREFERENCES & NOTES
@@ -598,7 +629,7 @@ class CustomerService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "customers:", "reports:")
         await db.refresh(pref)
         return CustomerPreferenceSchema.model_validate(pref)
 
@@ -656,7 +687,7 @@ class CustomerService:
             )
         )
 
-        await db.commit()
+        await commit_and_invalidate(db, "customers:", "reports:")
         await db.refresh(note)
 
         return CustomerNoteResponse(

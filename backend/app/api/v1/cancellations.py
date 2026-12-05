@@ -136,11 +136,22 @@ async def list_cancellation_history(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists cancellation audit records with financial forfeiture/credit/refund outcomes."""
-    return await CancellationService.list_cancellations(
-        db=db,
-        organization_id=user.organization_id,
-        branch_id=branch_id,
-        customer_id=customer_id,
-        limit=limit,
-        user=user,
+    from app.core.cache import cached_fetch, user_scope_key
+
+    cache_key = (
+        f"cancellations:hist:{user.organization_id}:{user_scope_key(user)}:"
+        f"{branch_id}:{customer_id}:{limit}"
+    )
+    return await cached_fetch(
+        db,
+        cache_key,
+        20.0,
+        lambda: CancellationService.list_cancellations(
+            db=db,
+            organization_id=user.organization_id,
+            branch_id=branch_id,
+            customer_id=customer_id,
+            limit=limit,
+            user=user,
+        ),
     )

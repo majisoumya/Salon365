@@ -91,3 +91,16 @@ async def commit_and_invalidate(db: Any, *prefixes: str) -> None:
     await db.commit()
     for p in prefixes:
         app_cache.invalidate_prefix(p)
+
+
+def user_scope_key(user: Any) -> str:
+    """Builds a deterministic branch-access scope key so cached admin reads never cross branch scopes."""
+    if user is None:
+        return "anon"
+    if getattr(user, "is_owner", False) or "*" in (getattr(user, "permissions", None) or []):
+        return "owner"
+    roles = getattr(user, "roles", None) or []
+    if any(getattr(r, "branch_id", None) is None for r in roles):
+        return "org"
+    branch_ids = sorted({str(r.branch_id) for r in roles if getattr(r, "branch_id", None) is not None})
+    return ",".join(branch_ids) or "none"

@@ -224,39 +224,34 @@ export default function ServicesPage() {
     if (!token) return;
     setIsLoading(true);
     try {
-      // 1. Fetch Categories
-      const catRes = await fetchWithBranch(`${API_BASE_URL}/service-categories`);
-      if (catRes.ok) {
-        const catData: ServiceCategory[] = await catRes.json();
-        setCategories(catData);
-      }
-
-      // 2. Fetch Master Services
-      const srvRes = await fetchWithBranch(`${API_BASE_URL}/services`);
-      if (srvRes.ok) {
-        const srvData: ServiceItem[] = await srvRes.json();
-        setServices(srvData);
-      }
-
-      // 3. Fetch Branch Services if activeBranch exists
-      if (activeBranch) {
-        const bsRes = await fetchWithBranch(`${API_BASE_URL}/branches/${activeBranch.id}/services`);
-        if (bsRes.ok) {
-          const bsData: BranchServiceItem[] = await bsRes.json();
-          const map = new Map<string, BranchServiceItem>();
-          bsData.forEach((bs) => map.set(bs.service_id, bs));
-          setBranchServices(map);
-        }
-      }
-
-      // 4. Fetch Pricing Rules
       const rulesUrl = activeBranch
         ? `${API_BASE_URL}/pricing/rules?branch_id=${activeBranch.id}`
         : `${API_BASE_URL}/pricing/rules`;
-      const rulesRes = await fetchWithBranch(rulesUrl);
-      if (rulesRes.ok) {
-        setPricingRules(await rulesRes.json());
+
+      const [catRes, srvRes, bsRes, rulesRes] = await Promise.all([
+        fetchWithBranch(`${API_BASE_URL}/service-categories`),
+        fetchWithBranch(`${API_BASE_URL}/services`),
+        activeBranch
+          ? fetchWithBranch(`${API_BASE_URL}/branches/${activeBranch.id}/services`)
+          : Promise.resolve(null),
+        fetchWithBranch(rulesUrl),
+      ]);
+
+      const [catData, srvData, bsData, rulesData] = await Promise.all([
+        catRes.ok ? (catRes.json() as Promise<ServiceCategory[]>) : Promise.resolve(null),
+        srvRes.ok ? (srvRes.json() as Promise<ServiceItem[]>) : Promise.resolve(null),
+        bsRes && bsRes.ok ? (bsRes.json() as Promise<BranchServiceItem[]>) : Promise.resolve(null),
+        rulesRes.ok ? rulesRes.json() : Promise.resolve(null),
+      ]);
+
+      if (catData) setCategories(catData);
+      if (srvData) setServices(srvData);
+      if (bsData) {
+        const map = new Map<string, BranchServiceItem>();
+        bsData.forEach((bs) => map.set(bs.service_id, bs));
+        setBranchServices(map);
       }
+      if (rulesData) setPricingRules(rulesData);
     } catch (err) {
       showToast("Failed to load service catalogue data.", "error", "Network Error");
     } finally {

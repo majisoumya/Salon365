@@ -14,6 +14,7 @@ import zoneinfo
 from sqlalchemy import and_, case, desc, distinct, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import cached_fetch, user_scope_key
 from app.core.errors import AppException
 from app.db.base import generate_uuid
 from app.models.appointment import Appointment, AppointmentService as DBAppointmentService
@@ -724,6 +725,34 @@ class ReportingService:
         source_filter: Optional[str] = None,
         staff_id: Optional[uuid.UUID] = None,
     ) -> ReportsOverviewResponse:
+        cache_key = (
+            f"reports:overview:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{branch_id}:{source_filter}:{staff_id}"
+        )
+
+        async def _load() -> ReportsOverviewResponse:
+            return await ReportingService._compute_overview_report(
+                db=db,
+                user=user,
+                from_date=from_date,
+                to_date=to_date,
+                branch_id=branch_id,
+                source_filter=source_filter,
+                staff_id=staff_id,
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_overview_report(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        branch_id: Optional[uuid.UUID] = None,
+        source_filter: Optional[str] = None,
+        staff_id: Optional[uuid.UUID] = None,
+    ) -> ReportsOverviewResponse:
         scope = await ReportingService._resolve_scope_and_window(
             db=db,
             user=user,
@@ -840,6 +869,26 @@ class ReportingService:
 
     @staticmethod
     async def get_finance_report(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        branch_id: Optional[uuid.UUID] = None,
+    ) -> FinanceReportResponse:
+        cache_key = (
+            f"reports:finance:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{branch_id}"
+        )
+
+        async def _load() -> FinanceReportResponse:
+            return await ReportingService._compute_finance_report(
+                db=db, user=user, from_date=from_date, to_date=to_date, branch_id=branch_id
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_finance_report(
         db: AsyncSession,
         user: UserSummary,
         from_date: Optional[date] = None,
@@ -1055,6 +1104,26 @@ class ReportingService:
         to_date: Optional[date] = None,
         branch_id: Optional[uuid.UUID] = None,
     ) -> CancellationReportResponse:
+        cache_key = (
+            f"reports:cancel:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{branch_id}"
+        )
+
+        async def _load() -> CancellationReportResponse:
+            return await ReportingService._compute_cancellation_report(
+                db=db, user=user, from_date=from_date, to_date=to_date, branch_id=branch_id
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_cancellation_report(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        branch_id: Optional[uuid.UUID] = None,
+    ) -> CancellationReportResponse:
         scope = await ReportingService._resolve_scope_and_window(
             db=db,
             user=user,
@@ -1218,6 +1287,30 @@ class ReportingService:
 
     @staticmethod
     async def get_wallet_liability_report(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        branch_id: Optional[uuid.UUID] = None,
+    ) -> WalletLiabilityResponse:
+        cache_key = (
+            f"reports:wallet_liab:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{branch_id}"
+        )
+
+        async def _load() -> WalletLiabilityResponse:
+            return await ReportingService._compute_wallet_liability_report(
+                db=db,
+                user=user,
+                from_date=from_date,
+                to_date=to_date,
+                branch_id=branch_id,
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_wallet_liability_report(
         db: AsyncSession,
         user: UserSummary,
         from_date: Optional[date] = None,
@@ -1444,6 +1537,32 @@ class ReportingService:
         branch_id: Optional[uuid.UUID] = None,
         staff_id: Optional[uuid.UUID] = None,
     ) -> ServiceAnalyticsResponse:
+        cache_key = (
+            f"reports:services:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{branch_id}:{staff_id}"
+        )
+
+        async def _load() -> ServiceAnalyticsResponse:
+            return await ReportingService._compute_service_analytics(
+                db=db,
+                user=user,
+                from_date=from_date,
+                to_date=to_date,
+                branch_id=branch_id,
+                staff_id=staff_id,
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_service_analytics(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        branch_id: Optional[uuid.UUID] = None,
+        staff_id: Optional[uuid.UUID] = None,
+    ) -> ServiceAnalyticsResponse:
         scope = await ReportingService._resolve_scope_and_window(
             db=db,
             user=user,
@@ -1559,6 +1678,26 @@ class ReportingService:
 
     @staticmethod
     async def get_customer_trends(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: Optional[date] = None,
+        to_date: Optional[date] = None,
+        branch_id: Optional[uuid.UUID] = None,
+    ) -> CustomerTrendsResponse:
+        cache_key = (
+            f"reports:cust_trends:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{branch_id}"
+        )
+
+        async def _load() -> CustomerTrendsResponse:
+            return await ReportingService._compute_customer_trends(
+                db=db, user=user, from_date=from_date, to_date=to_date, branch_id=branch_id
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_customer_trends(
         db: AsyncSession,
         user: UserSummary,
         from_date: Optional[date] = None,

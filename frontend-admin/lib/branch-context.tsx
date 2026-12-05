@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { useAuth } from "./auth-context";
+import { clearAdminCache } from "@/lib/admin-cache";
 
 export interface BranchHoursItem {
   weekday: number;
@@ -127,6 +128,7 @@ export function BranchProvider({ children }: { children: React.ReactNode }) {
   }, [user, token, refreshBranches]);
 
   const setActiveBranchId = (branchId: string) => {
+    clearAdminCache();
     setActiveBranchIdState(branchId);
     if (typeof window !== "undefined") {
       localStorage.setItem("salon360_active_branch_id", branchId);

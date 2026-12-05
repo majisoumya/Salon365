@@ -68,17 +68,24 @@ async def list_pricing_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists configurable pricing rules for the organization and its branches."""
-    conditions = [PricingRule.organization_id == user.organization_id]
-    if branch_id:
-        conditions.append(or_(PricingRule.branch_id == branch_id, PricingRule.branch_id.is_(None)))
-    if rule_type:
-        conditions.append(PricingRule.rule_type == rule_type)
-    if is_active is not None:
-        conditions.append(PricingRule.is_active == is_active)
+    from app.core.cache import cached_fetch
 
-    stmt = select(PricingRule).where(*conditions).order_by(PricingRule.priority.desc(), PricingRule.created_at.desc())
-    res = await db.execute(stmt)
-    return res.scalars().all()
+    cache_key = f"pricing:rules:{user.organization_id}:{branch_id}:{rule_type}:{is_active}"
+
+    async def _load() -> List[PricingRuleResponse]:
+        conditions = [PricingRule.organization_id == user.organization_id]
+        if branch_id:
+            conditions.append(or_(PricingRule.branch_id == branch_id, PricingRule.branch_id.is_(None)))
+        if rule_type:
+            conditions.append(PricingRule.rule_type == rule_type)
+        if is_active is not None:
+            conditions.append(PricingRule.is_active == is_active)
+
+        stmt = select(PricingRule).where(*conditions).order_by(PricingRule.priority.desc(), PricingRule.created_at.desc())
+        res = await db.execute(stmt)
+        return [PricingRuleResponse.model_validate(r) for r in res.scalars().all()]
+
+    return await cached_fetch(db, cache_key, 45.0, _load)
 
 
 @router.post("/rules", response_model=PricingRuleResponse, status_code=status.HTTP_201_CREATED)

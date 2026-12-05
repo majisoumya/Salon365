@@ -10,6 +10,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cached_fetch, commit_and_invalidate
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.models.appointment import Appointment, AppointmentService as DBAppointmentService
@@ -175,20 +176,25 @@ class InventoryService:
         low_stock_only: bool = False,
         include_inactive: bool = False,
     ) -> List[InventoryProductResponse]:
-        stmt = select(InventoryProduct).where(
-            InventoryProduct.organization_id == organization_id,
-            InventoryProduct.branch_id == branch_id,
-            InventoryProduct.deleted_at.is_(None),
-        )
-        if not include_inactive:
-            stmt = stmt.where(InventoryProduct.is_active.is_(True))
-        if low_stock_only:
-            stmt = stmt.where(InventoryProduct.current_stock <= InventoryProduct.reorder_level)
-        if search:
-            like = f"%{search.strip()}%"
-            stmt = stmt.where((InventoryProduct.name.ilike(like)) | (InventoryProduct.sku.ilike(like)))
-        rows = (await db.execute(stmt.order_by(InventoryProduct.name.asc()))).scalars().all()
-        return [_to_product_response(p) for p in rows]
+        cache_key = f"inventory:products:{organization_id}:{branch_id}:{search}:{low_stock_only}:{include_inactive}"
+
+        async def _load() -> List[InventoryProductResponse]:
+            stmt = select(InventoryProduct).where(
+                InventoryProduct.organization_id == organization_id,
+                InventoryProduct.branch_id == branch_id,
+                InventoryProduct.deleted_at.is_(None),
+            )
+            if not include_inactive:
+                stmt = stmt.where(InventoryProduct.is_active.is_(True))
+            if low_stock_only:
+                stmt = stmt.where(InventoryProduct.current_stock <= InventoryProduct.reorder_level)
+            if search:
+                like = f"%{search.strip()}%"
+                stmt = stmt.where((InventoryProduct.name.ilike(like)) | (InventoryProduct.sku.ilike(like)))
+            rows = (await db.execute(stmt.order_by(InventoryProduct.name.asc()))).scalars().all()
+            return [_to_product_response(p) for p in rows]
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
 
     @staticmethod
     async def create_product(
@@ -284,7 +290,7 @@ class InventoryService:
                 after_state={"sku": prod.sku, "opening_stock": str(opening), "reorder_level": str(reorder)},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "inventory:")
         await db.refresh(prod)
         return _to_product_response(prod)
 
@@ -331,7 +337,7 @@ class InventoryService:
         now_utc = datetime.now(timezone.utc)
         prod.updated_at = now_utc
         await InventoryService._evaluate_low_stock_alert(db, prod, now_utc)
-        await db.commit()
+        await commit_and_invalidate(db, "inventory:")
         await db.refresh(prod)
         return _to_product_response(prod)
 
@@ -439,7 +445,7 @@ class InventoryService:
             )
         )
         if auto_commit:
-            await db.commit()
+            await commit_and_invalidate(db, "inventory:")
             await db.refresh(tx)
         else:
             await db.flush()
@@ -504,34 +510,39 @@ class InventoryService:
         branch_id: uuid.UUID,
         include_resolved: bool = False,
     ) -> List[InventoryAlertResponse]:
-        stmt = (
-            select(InventoryAlert)
-            .options(selectinload(InventoryAlert.product))
-            .where(
-                InventoryAlert.organization_id == organization_id,
-                InventoryAlert.branch_id == branch_id,
+        cache_key = f"inventory:alerts:{organization_id}:{branch_id}:{include_resolved}"
+
+        async def _load() -> List[InventoryAlertResponse]:
+            stmt = (
+                select(InventoryAlert)
+                .options(selectinload(InventoryAlert.product))
+                .where(
+                    InventoryAlert.organization_id == organization_id,
+                    InventoryAlert.branch_id == branch_id,
+                )
             )
-        )
-        if not include_resolved:
-            stmt = stmt.where(InventoryAlert.status == "open")
-        rows = (await db.execute(stmt.order_by(desc(InventoryAlert.alert_date), desc(InventoryAlert.created_at)))).scalars().all()
-        return [
-            InventoryAlertResponse(
-                id=a.id,
-                branch_id=a.branch_id,
-                product_id=a.product_id,
-                product_name=a.product.name if a.product else None,
-                product_sku=a.product.sku if a.product else None,
-                unit=a.product.unit if a.product else None,
-                alert_date=a.alert_date,
-                current_stock=a.current_stock,
-                reorder_level=a.reorder_level,
-                status=a.status,
-                resolved_at=a.resolved_at,
-                created_at=a.created_at,
-            )
-            for a in rows
-        ]
+            if not include_resolved:
+                stmt = stmt.where(InventoryAlert.status == "open")
+            rows = (await db.execute(stmt.order_by(desc(InventoryAlert.alert_date), desc(InventoryAlert.created_at)))).scalars().all()
+            return [
+                InventoryAlertResponse(
+                    id=a.id,
+                    branch_id=a.branch_id,
+                    product_id=a.product_id,
+                    product_name=a.product.name if a.product else None,
+                    product_sku=a.product.sku if a.product else None,
+                    unit=a.product.unit if a.product else None,
+                    alert_date=a.alert_date,
+                    current_stock=a.current_stock,
+                    reorder_level=a.reorder_level,
+                    status=a.status,
+                    resolved_at=a.resolved_at,
+                    created_at=a.created_at,
+                )
+                for a in rows
+            ]
+
+        return await cached_fetch(db, cache_key, 20.0, _load)
 
     # =========================================================================
     # SERVICE CONSUMPTION RULES (EXPLICIT DEFINITION & APPROVAL REQUIRED)
@@ -678,7 +689,7 @@ class InventoryService:
                 after_state={"rules_count": len(req.rules), "is_approved": False},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "inventory:")
         return await InventoryService.get_branch_service_products(
             db=db, organization_id=organization_id, branch_service_id=branch_service_id, actor_user=actor_user
         )
@@ -729,7 +740,7 @@ class InventoryService:
                 after_state={"approved_rules": len(rules)},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "inventory:")
         return await InventoryService.get_branch_service_products(
             db=db, organization_id=organization_id, branch_service_id=branch_service_id, actor_user=actor_user
         )
@@ -902,7 +913,7 @@ class InventoryService:
                     recorded.append(ProductConsumptionResponse.model_validate(cons))
 
         if recorded:
-            await db.commit()
+            await commit_and_invalidate(db, "inventory:")
         return recorded
 
     @staticmethod
@@ -971,5 +982,5 @@ class InventoryService:
             if cons:
                 results.append(ProductConsumptionResponse.model_validate(cons))
 
-        await db.commit()
+        await commit_and_invalidate(db, "inventory:")
         return results

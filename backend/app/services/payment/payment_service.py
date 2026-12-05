@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import commit_and_invalidate
 from app.core.config import get_settings
 from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError
@@ -302,7 +303,7 @@ class PaymentService:
                 updated_at=now_utc,
             )
             db.add(fail_tx)
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
             raise
 
         # 6. Transition 'created' -> 'pending' & Append Transaction Ledger
@@ -327,7 +328,7 @@ class PaymentService:
         )
         db.add(tx)
 
-        await db.commit()
+        await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         await db.refresh(payment)
         if isinstance(db, AsyncSession):
             try:
@@ -458,7 +459,7 @@ class PaymentService:
             )
             db.add(history)
 
-        await db.commit()
+        await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         await db.refresh(payment)
         if isinstance(db, AsyncSession):
             try:
@@ -960,11 +961,11 @@ class PaymentService:
                     refund_row.processed_at = now_utc
                     wh_event.status = "processed"
                     wh_event.processed_at = now_utc
-                    await db.commit()
+                    await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
                     return {"status": "processed", "refund_id": str(refund_row.id)}
             wh_event.status = "processed"
             wh_event.processed_at = now_utc
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
             return {"status": "processed", "event_id": str(event_id)}
 
         # 5. Locate Local Payment Record
@@ -992,7 +993,7 @@ class PaymentService:
         if not payment:
             wh_event.status = "failed"
             wh_event.error_message = f"Payment record not found (link={gateway_link_id}, ref={reference_id})"
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
             raise NotFoundError(
                 f"Payment record for gateway link '{gateway_link_id}' not found."
             )
@@ -1027,7 +1028,7 @@ class PaymentService:
                 )
             )
             wh_event.processed_at = now_utc
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
             if isinstance(db, AsyncSession):
                 try:
                     from app.services.notifications.notification_service import NotificationService
@@ -1075,7 +1076,7 @@ class PaymentService:
                 )
                 wh_event.status = "ignored_out_of_order"
                 wh_event.processed_at = now_utc
-                await db.commit()
+                await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
                 return {"status": "ignored_out_of_order", "payment_id": str(payment.id)}
 
             prev_status = payment.status
@@ -1099,7 +1100,7 @@ class PaymentService:
             )
             wh_event.status = "processed"
             wh_event.processed_at = now_utc
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
             if isinstance(db, AsyncSession) and payment.status == "failed":
                 try:
                     from app.services.notifications.notification_service import NotificationService
@@ -1113,7 +1114,7 @@ class PaymentService:
             if payment.status in ("paid", "partially_refunded", "refunded"):
                 wh_event.status = "ignored_out_of_order"
                 wh_event.processed_at = now_utc
-                await db.commit()
+                await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
                 return {"status": "ignored_out_of_order", "payment_id": str(payment.id)}
 
             prev_status = payment.status
@@ -1148,13 +1149,13 @@ class PaymentService:
 
             wh_event.status = "processed"
             wh_event.processed_at = now_utc
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
             return {"status": "processed_expiry", "payment_id": str(payment.id)}
 
         # Fallback for other non-terminal events
         wh_event.status = "processed"
         wh_event.processed_at = now_utc
-        await db.commit()
+        await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         return {"status": "processed", "payment_id": str(payment.id), "event": event_name}
 
     @staticmethod
@@ -1262,7 +1263,7 @@ class PaymentService:
                     )
             sync_outcome = "synced_expired"
 
-        await db.commit()
+        await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         await db.refresh(payment)
         if isinstance(db, AsyncSession) and sync_outcome in ("processed", "processed_late_reconfirmed", "synced_failed"):
             try:
@@ -1328,7 +1329,7 @@ class PaymentService:
             expired_count += 1
 
         if expired_count > 0:
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         return expired_count
 
     @staticmethod
@@ -1457,7 +1458,7 @@ class PaymentService:
                     - (appt.wallet_applied or Decimal("0.00")),
                 )
 
-        await db.commit()
+        await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         await db.refresh(refund_row)
 
         if isinstance(db, AsyncSession) and payment.appointment_id:
@@ -1630,7 +1631,7 @@ class PaymentService:
                 created_exceptions.append(exc)
 
         if created_exceptions:
-            await db.commit()
+            await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
 
         return {
             "gateway": gw_name,
@@ -1681,7 +1682,7 @@ class PaymentService:
         exc.resolution_note = resolution_note.strip()
         exc.resolved_by_user_id = user.id
         exc.resolved_at = datetime.now(timezone.utc)
-        await db.commit()
+        await commit_and_invalidate(db, "payments:", "appts:", "dashboard:", "reports:", "wallets:")
         await db.refresh(exc)
         return exc
 

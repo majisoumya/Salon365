@@ -27,10 +27,17 @@ async def list_audit_logs(
     db: AsyncSession = Depends(get_db),
 ):
     """Retrieves immutable audit trail entries for the organization."""
-    logs = await RbacService.get_audit_logs(
-        db=db,
-        organization_id=current_user.organization_id,
-        entity_type=entity_type,
-        limit=limit,
+    from app.core.cache import cached_fetch
+
+    async def _load() -> List[AuditLogRead]:
+        logs = await RbacService.get_audit_logs(
+            db=db,
+            organization_id=current_user.organization_id,
+            entity_type=entity_type,
+            limit=limit,
+        )
+        return [AuditLogRead.model_validate(l) for l in logs]
+
+    return await cached_fetch(
+        db, f"rbac:audit:{current_user.organization_id}:{entity_type}:{limit}", 20.0, _load
     )
-    return logs

@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.cache import commit_and_invalidate
+from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
 from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError, SlotUnavailableError
 from app.db.base import generate_uuid
@@ -257,7 +257,7 @@ class BookingService:
             )
         db.add(hold_service)
         try:
-            await commit_and_invalidate(db, "availability:", "dashboard:")
+            await commit_and_invalidate(db, "availability:", "dashboard:", "appts:", "reports:", "commissions:")
             await db.refresh(hold_service)
         except IntegrityError as exc:
             await db.rollback()
@@ -312,7 +312,7 @@ class BookingService:
         hold = res.scalar_one_or_none()
         if hold:
             hold.status = "cancelled"
-            await commit_and_invalidate(db, "availability:", "dashboard:")
+            await commit_and_invalidate(db, "availability:", "dashboard:", "appts:", "reports:", "commissions:")
             return True
         return False
 
@@ -559,7 +559,7 @@ class BookingService:
 
         # 6. Commit with Concurrency Exception Handling
         try:
-            await commit_and_invalidate(db, "availability:", "dashboard:")
+            await commit_and_invalidate(db, "availability:", "dashboard:", "appts:", "reports:", "commissions:")
         except IntegrityError as exc:
             await db.rollback()
             err_str = str(exc).lower()
@@ -670,7 +670,7 @@ class BookingService:
         db.add(history)
 
         try:
-            await commit_and_invalidate(db, "availability:", "dashboard:")
+            await commit_and_invalidate(db, "availability:", "dashboard:", "appts:", "reports:", "commissions:")
         except IntegrityError as exc:
             await db.rollback()
             err_str = str(exc).lower()
@@ -788,7 +788,7 @@ class BookingService:
         )
         db.add(history)
 
-        await commit_and_invalidate(db, "availability:", "dashboard:")
+        await commit_and_invalidate(db, "availability:", "dashboard:", "appts:", "reports:", "commissions:")
 
         detail = await BookingService.get_appointment(
             db=db, organization_id=organization_id, appointment_id=appointment.id
@@ -873,6 +873,44 @@ class BookingService:
         """Queries appointments with filtering, search and eager relationship loading."""
         enforce_branch_access(user, "appointments.read", branch_id)
         allowed_branches = resolve_allowed_branch_ids(user, "appointments.read")
+        cache_key = (
+            f"appts:list:{organization_id}:{user_scope_key(user)}:{branch_id}:{customer_id}:"
+            f"{staff_id}:{status_filter}:{search}:{start_date}:{end_date}:{limit}:{offset}"
+        )
+
+        async def _load() -> List[AppointmentSummaryResponse]:
+            return await BookingService._query_appointments(
+                db=db,
+                organization_id=organization_id,
+                branch_id=branch_id,
+                allowed_branches=allowed_branches,
+                customer_id=customer_id,
+                staff_id=staff_id,
+                status_filter=status_filter,
+                search=search,
+                start_date=start_date,
+                end_date=end_date,
+                limit=limit,
+                offset=offset,
+            )
+
+        return await cached_fetch(db, cache_key, 15.0, _load)
+
+    @staticmethod
+    async def _query_appointments(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        branch_id: Optional[uuid.UUID],
+        allowed_branches: Optional[List[uuid.UUID]],
+        customer_id: Optional[uuid.UUID],
+        staff_id: Optional[uuid.UUID],
+        status_filter: Optional[str],
+        search: Optional[str],
+        start_date: Optional[datetime],
+        end_date: Optional[datetime],
+        limit: int,
+        offset: int,
+    ) -> List[AppointmentSummaryResponse]:
 
         query = (
             select(Appointment)

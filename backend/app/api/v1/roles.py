@@ -6,6 +6,7 @@ from typing import List
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import cached_fetch
 from app.core.deps import get_current_user, require_owner, require_permission
 from app.db.session import get_db
 from app.schemas.auth import UserSummary
@@ -25,8 +26,11 @@ async def list_permissions(
     db: AsyncSession = Depends(get_db),
 ):
     """Returns all available system permissions grouped by module."""
-    permissions = await RbacService.list_permissions(db)
-    return permissions
+    async def _load() -> List[PermissionRead]:
+        permissions = await RbacService.list_permissions(db)
+        return [PermissionRead.model_validate(p) for p in permissions]
+
+    return await cached_fetch(db, "rbac:permissions", 120.0, _load)
 
 
 @router.get(
@@ -40,8 +44,11 @@ async def list_roles(
     db: AsyncSession = Depends(get_db),
 ):
     """Returns all roles available to the organization with assigned permissions."""
-    roles = await RbacService.list_roles(db, current_user.organization_id)
-    return roles
+    async def _load() -> List[RoleRead]:
+        roles = await RbacService.list_roles(db, current_user.organization_id)
+        return [RoleRead.model_validate(r) for r in roles]
+
+    return await cached_fetch(db, f"rbac:roles:{current_user.organization_id}", 60.0, _load)
 
 
 @router.get(

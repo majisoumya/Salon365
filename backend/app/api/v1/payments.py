@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import app_cache, cached_fetch, user_scope_key
 from app.core.deps import get_optional_current_user, require_permission
 from app.core.errors import NotFoundError
 from app.db.session import get_db
@@ -318,13 +319,22 @@ async def list_payments(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists payments and associated transaction logs for the organization."""
-    return await PaymentService.list_payments(
-        db=db,
-        organization_id=user.organization_id,
-        branch_id=branch_id,
-        appointment_id=appointment_id,
-        status=status,
-        limit=limit,
-        offset=offset,
-        user=user,
+    cache_key = (
+        f"payments:list:{user.organization_id}:{user_scope_key(user)}:"
+        f"{branch_id}:{appointment_id}:{status}:{limit}:{offset}"
     )
+
+    async def _load() -> PaymentListResponse:
+        raw = await PaymentService.list_payments(
+            db=db,
+            organization_id=user.organization_id,
+            branch_id=branch_id,
+            appointment_id=appointment_id,
+            status=status,
+            limit=limit,
+            offset=offset,
+            user=user,
+        )
+        return PaymentListResponse.model_validate(raw)
+
+    return await cached_fetch(db, cache_key, 15.0, _load)

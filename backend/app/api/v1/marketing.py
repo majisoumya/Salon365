@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import app_cache, cached_fetch
 from app.core.deps import require_permission
 from app.db.session import get_db
 from app.models.marketing import Campaign
@@ -45,18 +46,21 @@ async def list_approved_offer_pricing_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists active promotional and off-peak pricing rules approved for linking to campaigns."""
-    stmt = select(PricingRule).where(
-        PricingRule.organization_id == user.organization_id,
-        PricingRule.is_active.is_(True),
-        PricingRule.rule_type.in_(("promotional", "off_peak_discount")),
-    )
-    if branch_id:
-        stmt = stmt.where(
-            or_(PricingRule.branch_id.is_(None), PricingRule.branch_id == branch_id)
+    async def _load() -> List[PricingRuleResponse]:
+        stmt = select(PricingRule).where(
+            PricingRule.organization_id == user.organization_id,
+            PricingRule.is_active.is_(True),
+            PricingRule.rule_type.in_(("promotional", "off_peak_discount")),
         )
-    stmt = stmt.order_by(PricingRule.priority.desc(), PricingRule.created_at.desc())
-    rows = (await db.execute(stmt)).scalars().all()
-    return [PricingRuleResponse.model_validate(r) for r in rows]
+        if branch_id:
+            stmt = stmt.where(
+                or_(PricingRule.branch_id.is_(None), PricingRule.branch_id == branch_id)
+            )
+        stmt = stmt.order_by(PricingRule.priority.desc(), PricingRule.created_at.desc())
+        rows = (await db.execute(stmt)).scalars().all()
+        return [PricingRuleResponse.model_validate(r) for r in rows]
+
+    return await cached_fetch(db, f"marketing:pricing_rules:{user.organization_id}:{branch_id}", 30.0, _load)
 
 
 @marketing_router.get("/segments", response_model=List[CustomerSegmentResponse])
@@ -66,10 +70,13 @@ async def list_customer_segments(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists built-in and custom customer segments for the organization."""
-    rows = await SegmentService.list_or_init_segments(
-        db=db, organization_id=user.organization_id, branch_id=branch_id
-    )
-    return [CustomerSegmentResponse.model_validate(r) for r in rows]
+    async def _load() -> List[CustomerSegmentResponse]:
+        rows = await SegmentService.list_or_init_segments(
+            db=db, organization_id=user.organization_id, branch_id=branch_id
+        )
+        return [CustomerSegmentResponse.model_validate(r) for r in rows]
+
+    return await cached_fetch(db, f"marketing:segments:{user.organization_id}:{branch_id}", 30.0, _load)
 
 
 @marketing_router.post(
@@ -86,6 +93,7 @@ async def create_customer_segment(
     seg = await SegmentService.create_segment(
         db=db, organization_id=user.organization_id, data=data
     )
+    app_cache.invalidate_prefix("marketing:")
     return CustomerSegmentResponse.model_validate(seg)
 
 
@@ -113,10 +121,13 @@ async def list_retention_rules(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists automated retention rules (repeat-service, inactive win-back, birthday, post-treatment)."""
-    rows = await RetentionService.list_or_init_rules(
-        db=db, organization_id=user.organization_id, branch_id=branch_id
-    )
-    return [RetentionRuleResponse.model_validate(r) for r in rows]
+    async def _load() -> List[RetentionRuleResponse]:
+        rows = await RetentionService.list_or_init_rules(
+            db=db, organization_id=user.organization_id, branch_id=branch_id
+        )
+        return [RetentionRuleResponse.model_validate(r) for r in rows]
+
+    return await cached_fetch(db, f"marketing:retention:{user.organization_id}:{branch_id}", 30.0, _load)
 
 
 @marketing_router.put("/retention-rules/{rule_type}", response_model=RetentionRuleResponse)
@@ -134,6 +145,7 @@ async def configure_retention_rule(
         data=data,
         actor_user=user,
     )
+    app_cache.invalidate_prefix("marketing:")
     return RetentionRuleResponse.model_validate(rule)
 
 
@@ -162,12 +174,15 @@ async def list_campaigns(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists draft, pending-approval, scheduled, paused, and completed marketing campaigns."""
-    stmt = select(Campaign).where(Campaign.organization_id == user.organization_id)
-    if branch_id:
-        stmt = stmt.where((Campaign.branch_id.is_(None)) | (Campaign.branch_id == branch_id))
-    stmt = stmt.order_by(desc(Campaign.schedule_at)).limit(50)
-    rows = (await db.execute(stmt)).scalars().all()
-    return [CampaignResponse.model_validate(r) for r in rows]
+    async def _load() -> List[CampaignResponse]:
+        stmt = select(Campaign).where(Campaign.organization_id == user.organization_id)
+        if branch_id:
+            stmt = stmt.where((Campaign.branch_id.is_(None)) | (Campaign.branch_id == branch_id))
+        stmt = stmt.order_by(desc(Campaign.schedule_at)).limit(50)
+        rows = (await db.execute(stmt)).scalars().all()
+        return [CampaignResponse.model_validate(r) for r in rows]
+
+    return await cached_fetch(db, f"marketing:campaigns:{user.organization_id}:{branch_id}", 20.0, _load)
 
 
 @marketing_router.post(
@@ -184,6 +199,7 @@ async def create_campaign(
     camp = await CampaignService.create_campaign(
         db=db, organization_id=user.organization_id, data=data, actor_user=user
     )
+    app_cache.invalidate_prefix("marketing:")
     return CampaignResponse.model_validate(camp)
 
 
@@ -202,6 +218,7 @@ async def update_campaign(
         data=data,
         actor_user=user,
     )
+    app_cache.invalidate_prefix("marketing:")
     return CampaignResponse.model_validate(camp)
 
 

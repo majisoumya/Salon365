@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import cached_fetch, user_scope_key
 from app.core.deps import get_current_user, require_owner, require_permission
 from app.db.session import get_db
 from app.schemas.auth import UserSummary
@@ -80,8 +81,13 @@ async def list_branches(
     db: AsyncSession = Depends(get_db),
 ):
     """Returns branches accessible to the staff member."""
-    branches = await BranchService.list_branches(db, current_user.organization_id, current_user)
-    return [_branch_to_read(b) for b in branches]
+    cache_key = f"branch:list:{current_user.organization_id}:{user_scope_key(current_user)}"
+
+    async def _load() -> List[BranchRead]:
+        branches = await BranchService.list_branches(db, current_user.organization_id, current_user)
+        return [_branch_to_read(b) for b in branches]
+
+    return await cached_fetch(db, cache_key, 60.0, _load)
 
 
 @router.post(

@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.cache import commit_and_invalidate
+from app.core.cache import cached_fetch, commit_and_invalidate
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.catalog import BranchService, Service, ServiceCategory, ServicePrice
@@ -46,6 +46,19 @@ class CatalogService:
         active_only: bool = False,
     ) -> List[CategoryResponse]:
         """Lists service categories within an organization with service count."""
+        cache_key = f"catalog:categories:{organization_id}:{active_only}"
+
+        async def _load() -> List[CategoryResponse]:
+            return await CatalogService._query_categories(db, organization_id, active_only)
+
+        return await cached_fetch(db, cache_key, 45.0, _load)
+
+    @staticmethod
+    async def _query_categories(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        active_only: bool = False,
+    ) -> List[CategoryResponse]:
         stmt = (
             select(
                 ServiceCategory,
@@ -144,7 +157,7 @@ class CatalogService:
                 after_state={"name": category.name, "icon": category.icon},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
         await db.refresh(category)
 
         return CategoryResponse(
@@ -209,7 +222,7 @@ class CatalogService:
                 after_state={"name": category.name, "is_active": category.is_active},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
         await db.refresh(category)
 
         # Count services
@@ -263,7 +276,7 @@ class CatalogService:
                 after_state={"name": category.name},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
 
     # =========================================================================
     # SERVICES
@@ -280,6 +293,34 @@ class CatalogService:
         include_deleted: bool = False,
     ) -> List[ServiceResponse]:
         """Lists salon services within an organization with optional category, branch, and status filters."""
+        cache_key = (
+            f"catalog:services:{organization_id}:{category_id}:{branch_id}:"
+            f"{is_active}:{search}:{include_deleted}"
+        )
+
+        async def _load() -> List[ServiceResponse]:
+            return await CatalogService._query_services(
+                db=db,
+                organization_id=organization_id,
+                category_id=category_id,
+                branch_id=branch_id,
+                is_active=is_active,
+                search=search,
+                include_deleted=include_deleted,
+            )
+
+        return await cached_fetch(db, cache_key, 45.0, _load)
+
+    @staticmethod
+    async def _query_services(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        category_id: Optional[uuid.UUID] = None,
+        branch_id: Optional[uuid.UUID] = None,
+        is_active: Optional[bool] = None,
+        search: Optional[str] = None,
+        include_deleted: bool = False,
+    ) -> List[ServiceResponse]:
         stmt = (
             select(
                 Service,
@@ -466,7 +507,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
         await db.refresh(service)
 
         return ServiceResponse(
@@ -560,7 +601,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
         await db.refresh(service)
 
         cat_name = service.category.name if service.category else None
@@ -620,7 +661,7 @@ class CatalogService:
                 after_state={"name": service.name, "soft_deleted": True},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
 
     # =========================================================================
     # BRANCH SERVICES CONFIGURATION
@@ -634,6 +675,22 @@ class CatalogService:
         active_only: bool = False,
     ) -> List[BranchServiceResponse]:
         """Lists configured services for a specific salon branch."""
+        cache_key = f"catalog:branch_services:{organization_id}:{branch_id}:{active_only}"
+
+        async def _load() -> List[BranchServiceResponse]:
+            return await CatalogService._query_branch_services(
+                db=db, branch_id=branch_id, organization_id=organization_id, active_only=active_only
+            )
+
+        return await cached_fetch(db, cache_key, 45.0, _load)
+
+    @staticmethod
+    async def _query_branch_services(
+        db: AsyncSession,
+        branch_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        active_only: bool = False,
+    ) -> List[BranchServiceResponse]:
         # Verify branch belongs to organization
         branch = await db.execute(
             select(Branch).where(
@@ -766,7 +823,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
         await db.refresh(bs)
 
         cat_name = service.category.name if service.category else None
@@ -850,7 +907,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "dashboard:")
+        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
         await db.refresh(sp)
         return ServicePriceResponse.model_validate(sp)
 

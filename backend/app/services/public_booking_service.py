@@ -434,6 +434,10 @@ class PublicBookingService:
             from app.core.cache import app_cache
             app_cache.invalidate_prefix("availability:")
             app_cache.invalidate_prefix("dashboard:")
+            app_cache.invalidate_prefix("appts:")
+            app_cache.invalidate_prefix("reports:")
+            app_cache.invalidate_prefix("customers:")
+            app_cache.invalidate_prefix("wallets:")
         except IntegrityError as exc:
             await db.rollback()
             err_str = str(exc).lower()

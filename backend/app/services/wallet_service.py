@@ -17,6 +17,7 @@ from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cached_fetch, commit_and_invalidate
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.models.customer import Customer
@@ -256,7 +257,7 @@ class WalletService:
         wallet.updated_at = now_utc
 
         if auto_commit:
-            await db.commit()
+            await commit_and_invalidate(db, "wallets:", "reports:")
             await db.refresh(tx)
         else:
             await db.flush()
@@ -380,7 +381,7 @@ class WalletService:
         wallet.updated_at = now_utc
 
         if auto_commit:
-            await db.commit()
+            await commit_and_invalidate(db, "wallets:", "reports:")
             await db.refresh(debit_tx)
         else:
             await db.flush()
@@ -492,7 +493,7 @@ class WalletService:
         wallet.version = (wallet.version or 1) + 1
         wallet.updated_at = now_utc
 
-        await db.commit()
+        await commit_and_invalidate(db, "wallets:", "reports:")
         await db.refresh(extended_tx)
         return extended_tx
 
@@ -564,7 +565,7 @@ class WalletService:
             expired_amount_total += rem
 
         if expired_count > 0:
-            await db.commit()
+            await commit_and_invalidate(db, "wallets:", "reports:")
 
         return {
             "expired_lots_count": expired_count,
@@ -579,6 +580,27 @@ class WalletService:
         as_of: Optional[datetime] = None,
     ) -> WalletLiabilityReport:
         """Computes wallet liability by expiry bucket, expiring soon alerts, and ledger integrity check."""
+        if as_of is not None:
+            return await WalletService._compute_liability_report(
+                db=db, organization_id=organization_id, expiring_within_days=expiring_within_days, as_of=as_of
+            )
+        cache_key = f"wallets:liability:{organization_id}:{expiring_within_days}"
+        return await cached_fetch(
+            db,
+            cache_key,
+            30.0,
+            lambda: WalletService._compute_liability_report(
+                db=db, organization_id=organization_id, expiring_within_days=expiring_within_days, as_of=None
+            ),
+        )
+
+    @staticmethod
+    async def _compute_liability_report(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        expiring_within_days: int = 14,
+        as_of: Optional[datetime] = None,
+    ) -> WalletLiabilityReport:
         now_utc = as_of or datetime.now(timezone.utc)
         soon_cutoff = now_utc + timedelta(days=expiring_within_days)
 

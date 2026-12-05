@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, joinedload
 
+from app.core.cache import cached_fetch, commit_and_invalidate
 from app.core.errors import AppException
 from app.core.security import hash_password
 from app.models.audit import AuditLog
@@ -121,7 +122,7 @@ class RbacService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "rbac:", "auth:")
 
         # Reload role with updated permissions
         return await RbacService.get_role(db, role_id, organization_id)
@@ -129,48 +130,52 @@ class RbacService:
     @staticmethod
     async def list_users(db: AsyncSession, organization_id: uuid.UUID) -> List[UserRead]:
         """Lists all staff users in the organization with their assigned branch roles."""
-        stmt = (
-            select(User)
-            .where(User.organization_id == organization_id, User.deleted_at.is_(None))
-            .options(
-                selectinload(User.branch_roles)
-                .joinedload(UserBranchRole.role)
+        cache_key = f"rbac:users:{organization_id}"
+
+        async def _load() -> List[UserRead]:
+            stmt = (
+                select(User)
+                .where(User.organization_id == organization_id, User.deleted_at.is_(None))
+                .options(
+                    selectinload(User.branch_roles)
+                    .joinedload(UserBranchRole.role)
+                )
+                .order_by(User.full_name.asc())
             )
-            .order_by(User.full_name.asc())
-        )
-        result = await db.execute(stmt)
-        users = result.scalars().all()
+            result = await db.execute(stmt)
+            users = result.scalars().all()
 
-        # Fetch branch names for display
-        branch_stmt = select(Branch).where(Branch.organization_id == organization_id)
-        branch_res = await db.execute(branch_stmt)
-        branches_map = {b.id: b.name for b in branch_res.scalars().all()}
+            branch_stmt = select(Branch).where(Branch.organization_id == organization_id)
+            branch_res = await db.execute(branch_stmt)
+            branches_map = {b.id: b.name for b in branch_res.scalars().all()}
 
-        user_reads = []
-        for u in users:
-            roles_read = []
-            for ubr in u.branch_roles:
-                roles_read.append(
-                    UserBranchRoleRead(
-                        id=ubr.id,
-                        role_name=ubr.role.name if ubr.role else "unknown",
-                        branch_id=ubr.branch_id,
-                        branch_name=branches_map.get(ubr.branch_id) if ubr.branch_id else "All Branches",
-                        created_at=ubr.created_at,
+            user_reads = []
+            for u in users:
+                roles_read = []
+                for ubr in u.branch_roles:
+                    roles_read.append(
+                        UserBranchRoleRead(
+                            id=ubr.id,
+                            role_name=ubr.role.name if ubr.role else "unknown",
+                            branch_id=ubr.branch_id,
+                            branch_name=branches_map.get(ubr.branch_id) if ubr.branch_id else "All Branches",
+                            created_at=ubr.created_at,
+                        )
+                    )
+                user_reads.append(
+                    UserRead(
+                        id=u.id,
+                        email=u.email,
+                        phone=u.phone,
+                        full_name=u.full_name,
+                        is_active=u.is_active,
+                        last_login_at=u.last_login_at,
+                        roles=roles_read,
                     )
                 )
-            user_reads.append(
-                UserRead(
-                    id=u.id,
-                    email=u.email,
-                    phone=u.phone,
-                    full_name=u.full_name,
-                    is_active=u.is_active,
-                    last_login_at=u.last_login_at,
-                    roles=roles_read,
-                )
-            )
-        return user_reads
+            return user_reads
+
+        return await cached_fetch(db, cache_key, 45.0, _load)
 
     @staticmethod
     async def create_staff_user(
@@ -263,7 +268,7 @@ class RbacService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "rbac:", "auth:")
         return new_user
 
     @staticmethod
@@ -345,7 +350,7 @@ class RbacService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "rbac:", "auth:")
         return ubr
 
     @staticmethod
@@ -420,7 +425,7 @@ class RbacService:
         )
         db.add(audit)
 
-        await db.commit()
+        await commit_and_invalidate(db, "rbac:", "auth:")
 
     @staticmethod
     async def get_audit_logs(

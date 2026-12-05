@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache import app_cache, cached_fetch
 from app.core.deps import require_permission
 from app.core.errors import NotFoundError
 from app.db.session import get_db
@@ -122,8 +123,13 @@ async def list_membership_plans(
     user: UserSummary = Depends(require_permission("customers.read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.list_membership_plans(
-        db=db, organization_id=user.organization_id, include_inactive=include_inactive
+    return await cached_fetch(
+        db,
+        f"loyalty:membership_plans:{user.organization_id}:{include_inactive}",
+        45.0,
+        lambda: BenefitsService.list_membership_plans(
+            db=db, organization_id=user.organization_id, include_inactive=include_inactive
+        ),
     )
 
 
@@ -135,9 +141,11 @@ async def create_membership_plan(
     user: UserSummary = Depends(require_permission("marketing.manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.create_membership_plan(
+    res = await BenefitsService.create_membership_plan(
         db=db, organization_id=user.organization_id, data=data, actor_user=user
     )
+    app_cache.invalidate_prefix("loyalty:")
+    return res
 
 
 @loyalty_router.put("/membership-plans/{plan_id}", response_model=MembershipPlanResponse)
@@ -147,9 +155,11 @@ async def update_membership_plan(
     user: UserSummary = Depends(require_permission("marketing.manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.update_membership_plan(
+    res = await BenefitsService.update_membership_plan(
         db=db, organization_id=user.organization_id, plan_id=plan_id, data=data, actor_user=user
     )
+    app_cache.invalidate_prefix("loyalty:")
+    return res
 
 
 @loyalty_router.get(
@@ -213,8 +223,13 @@ async def list_package_plans(
     user: UserSummary = Depends(require_permission("customers.read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.list_package_plans(
-        db=db, organization_id=user.organization_id, include_inactive=include_inactive
+    return await cached_fetch(
+        db,
+        f"loyalty:package_plans:{user.organization_id}:{include_inactive}",
+        45.0,
+        lambda: BenefitsService.list_package_plans(
+            db=db, organization_id=user.organization_id, include_inactive=include_inactive
+        ),
     )
 
 
@@ -226,9 +241,11 @@ async def create_package_plan(
     user: UserSummary = Depends(require_permission("marketing.manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.create_package_plan(
+    res = await BenefitsService.create_package_plan(
         db=db, organization_id=user.organization_id, data=data, actor_user=user
     )
+    app_cache.invalidate_prefix("loyalty:")
+    return res
 
 
 @loyalty_router.put("/package-plans/{plan_id}", response_model=PackagePlanResponse)
@@ -238,9 +255,11 @@ async def update_package_plan(
     user: UserSummary = Depends(require_permission("marketing.manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.update_package_plan(
+    res = await BenefitsService.update_package_plan(
         db=db, organization_id=user.organization_id, plan_id=plan_id, data=data, actor_user=user
     )
+    app_cache.invalidate_prefix("loyalty:")
+    return res
 
 
 @loyalty_router.get(
@@ -328,8 +347,13 @@ async def list_organization_referrals(
     user: UserSummary = Depends(require_permission("marketing.manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await BenefitsService.list_referrals(
-        db=db, organization_id=user.organization_id, status_filter=status_filter, limit=limit
+    return await cached_fetch(
+        db,
+        f"loyalty:referrals:{user.organization_id}:{status_filter}:{limit}",
+        30.0,
+        lambda: BenefitsService.list_referrals(
+            db=db, organization_id=user.organization_id, status_filter=status_filter, limit=limit
+        ),
     )
 
 

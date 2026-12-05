@@ -102,18 +102,22 @@ async def list_branch_whatsapp_conversations(
     db: AsyncSession = Depends(get_db),
 ):
     """Lists branch WhatsApp conversations with 24h customer-service window indicator."""
-    br_res = await db.execute(
-        select(Branch).where(Branch.id == branch_id, Branch.organization_id == user.organization_id)
-    )
-    if not br_res.scalar_one_or_none():
-        raise NotFoundError(f"Branch '{branch_id}' not found.")
+    from app.core.cache import cached_fetch
 
-    return await WhatsAppService.list_branch_conversations(
-        db=db,
-        organization_id=user.organization_id,
-        branch_id=branch_id,
-        limit=limit,
-    )
+    async def _load() -> List[WhatsAppConversationResponse]:
+        br_res = await db.execute(
+            select(Branch).where(Branch.id == branch_id, Branch.organization_id == user.organization_id)
+        )
+        if not br_res.scalar_one_or_none():
+            raise NotFoundError(f"Branch '{branch_id}' not found.")
+        return await WhatsAppService.list_branch_conversations(
+            db=db,
+            organization_id=user.organization_id,
+            branch_id=branch_id,
+            limit=limit,
+        )
+
+    return await cached_fetch(db, f"inbox:convs:{user.organization_id}:{branch_id}:{limit}", 15.0, _load)
 
 
 @whatsapp_router.get("/conversations/{conversation_id}/messages", response_model=List[WhatsAppMessageResponse])

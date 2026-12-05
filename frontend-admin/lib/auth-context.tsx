@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import { clearAdminCache } from "@/lib/admin-cache";
 
 export interface RoleBranchAssignment {
   role: string;
@@ -125,6 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     expiringRef.current = true;
     cachedAuthSession = null;
     inFlightRefreshPromise = null;
+    clearAdminCache();
     persistSessionExpiry(null);
     if (typeof window !== "undefined") {
       sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, "1");
@@ -286,6 +288,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(true);
     cachedAuthSession = null;
     inFlightRefreshPromise = null;
+    clearAdminCache();
     persistSessionExpiry(null);
     try {
       await fetch(`${getApiBaseUrl()}/auth/logout`, {

@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.cache import commit_and_invalidate
+from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.catalog import BranchService, Service, ServiceCategory
@@ -76,6 +76,39 @@ class StaffManagementService:
         """Lists salon staff members within an organization and optional branch."""
         if user and branch_id:
             StaffManagementService._verify_branch_scope(user, branch_id)
+
+        cache_key = (
+            f"staff:list:{organization_id}:{user_scope_key(user)}:{branch_id}:"
+            f"{active_only}:{bookable_only}:{search}:{limit}:{offset}"
+        )
+
+        async def _load() -> List[StaffSummaryResponse]:
+            return await StaffManagementService._query_staff(
+                db=db,
+                organization_id=organization_id,
+                branch_id=branch_id,
+                active_only=active_only,
+                bookable_only=bookable_only,
+                search=search,
+                limit=limit,
+                offset=offset,
+                user=user,
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _query_staff(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        branch_id: Optional[uuid.UUID] = None,
+        active_only: bool = False,
+        bookable_only: bool = False,
+        search: Optional[str] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+        user: Optional[UserSummary] = None,
+    ) -> List[StaffSummaryResponse]:
 
         services_count_sq = (
             select(func.count(StaffServiceModel.branch_service_id))
@@ -342,7 +375,7 @@ class StaffManagementService:
             )
         )
 
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
         await db.refresh(staff)
 
         return StaffSummaryResponse(
@@ -443,7 +476,7 @@ class StaffManagementService:
             )
         )
 
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
         await db.refresh(staff)
 
         b_name = staff.branch.name if staff.branch else None
@@ -512,7 +545,7 @@ class StaffManagementService:
                 after_state={"display_name": staff.display_name, "soft_deleted": True},
             )
         )
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
 
     # =========================================================================
     # RECURRING SCHEDULES & BREAKS
@@ -598,7 +631,7 @@ class StaffManagementService:
             )
         )
 
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
 
         # Query back saved
         res_sched = await db.execute(
@@ -692,7 +725,7 @@ class StaffManagementService:
             )
         )
 
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
         await db.refresh(leave_rec)
 
         return StaffLeaveResponse.model_validate(leave_rec)
@@ -757,7 +790,7 @@ class StaffManagementService:
             )
         )
 
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
         await db.refresh(leave_rec)
         return StaffLeaveResponse.model_validate(leave_rec)
 
@@ -832,7 +865,7 @@ class StaffManagementService:
             )
         )
 
-        await commit_and_invalidate(db, "public:staff:", "dashboard:", "availability:")
+        await commit_and_invalidate(db, "public:staff:", "staff:", "dashboard:", "availability:", "reports:")
 
         # Fetch and return formatted list
         return await StaffManagementService.list_assigned_services(

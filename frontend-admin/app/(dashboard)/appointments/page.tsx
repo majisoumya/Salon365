@@ -361,24 +361,25 @@ export default function AppointmentsPage() {
   const fetchStaffAndServices = useCallback(async () => {
     if (!currentBranch?.id) return;
     try {
-      // 1. Fetch Staff
-      const staffRes = await fetchWithBranch(`${API_BASE_URL}/branches/${currentBranch.id}/staff`);
-      if (staffRes.ok) {
-        const staffData: BranchStaff[] = await staffRes.json();
+      const [staffRes, srvRes, custRes] = await Promise.all([
+        fetchWithBranch(`${API_BASE_URL}/branches/${currentBranch.id}/staff`),
+        fetchWithBranch(`${API_BASE_URL}/branches/${currentBranch.id}/services`),
+        fetchWithBranch(`${API_BASE_URL}/customers?limit=100`),
+      ]);
+
+      const [staffData, srvData, custData] = await Promise.all([
+        staffRes.ok ? (staffRes.json() as Promise<BranchStaff[]>) : Promise.resolve(null),
+        srvRes.ok ? (srvRes.json() as Promise<BranchCatalogService[]>) : Promise.resolve(null),
+        custRes.ok ? custRes.json() : Promise.resolve(null),
+      ]);
+
+      if (staffData) {
         setStaffList(staffData.filter((s) => s.is_active && s.is_bookable));
       }
-
-      // 2. Fetch Branch Services
-      const srvRes = await fetchWithBranch(`${API_BASE_URL}/branches/${currentBranch.id}/services`);
-      if (srvRes.ok) {
-        const srvData: BranchCatalogService[] = await srvRes.json();
+      if (srvData) {
         setCatalogServices(srvData.filter((s) => s.is_active));
       }
-
-      // 3. Fetch Customers for Quick Picker
-      const custRes = await fetchWithBranch(`${API_BASE_URL}/customers?limit=100`);
-      if (custRes.ok) {
-        const custData = await custRes.json();
+      if (custData) {
         setCustomers(
           custData.map((c: any) => ({
             id: c.id,

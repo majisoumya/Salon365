@@ -12,6 +12,7 @@ from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.models.appointment import Appointment, AppointmentService as DBAppointmentService
@@ -161,19 +162,24 @@ class CommissionService:
         staff_id: Optional[uuid.UUID] = None,
         include_inactive: bool = False,
     ) -> List[CommissionRuleResponse]:
-        stmt = (
-            select(CommissionRule)
-            .options(selectinload(CommissionRule.staff), selectinload(CommissionRule.service))
-            .where(CommissionRule.organization_id == organization_id)
-        )
-        if branch_id:
-            stmt = stmt.where(or_(CommissionRule.branch_id.is_(None), CommissionRule.branch_id == branch_id))
-        if staff_id:
-            stmt = stmt.where(CommissionRule.staff_id == staff_id)
-        if not include_inactive:
-            stmt = stmt.where(CommissionRule.is_active.is_(True))
-        rows = (await db.execute(stmt.order_by(CommissionRule.created_at.desc()))).scalars().all()
-        return [_to_rule_resp(r) for r in rows]
+        cache_key = f"commissions:rules:{organization_id}:{branch_id}:{staff_id}:{include_inactive}"
+
+        async def _load() -> List[CommissionRuleResponse]:
+            stmt = (
+                select(CommissionRule)
+                .options(selectinload(CommissionRule.staff), selectinload(CommissionRule.service))
+                .where(CommissionRule.organization_id == organization_id)
+            )
+            if branch_id:
+                stmt = stmt.where(or_(CommissionRule.branch_id.is_(None), CommissionRule.branch_id == branch_id))
+            if staff_id:
+                stmt = stmt.where(CommissionRule.staff_id == staff_id)
+            if not include_inactive:
+                stmt = stmt.where(CommissionRule.is_active.is_(True))
+            rows = (await db.execute(stmt.order_by(CommissionRule.created_at.desc()))).scalars().all()
+            return [_to_rule_resp(r) for r in rows]
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
 
     @staticmethod
     async def create_rule(
@@ -244,7 +250,7 @@ class CommissionService:
                 after_state={"name": rule.name, "rule_type": rule.rule_type, "rate": str(rule.rate_or_amount)},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "commissions:", "reports:")
         await db.refresh(rule)
         return _to_rule_resp(rule)
 
@@ -305,7 +311,7 @@ class CommissionService:
                 after_state={"name": rule.name, "rate": str(rule.rate_or_amount), "is_active": rule.is_active},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "commissions:", "reports:")
         await db.refresh(rule)
         return _to_rule_resp(rule)
 
@@ -522,7 +528,7 @@ class CommissionService:
 
         if accrued_rows:
             if auto_commit:
-                await db.commit()
+                await commit_and_invalidate(db, "commissions:", "reports:")
             else:
                 await db.flush()
         return [_to_comm_resp(r) for r in accrued_rows]
@@ -662,7 +668,7 @@ class CommissionService:
                 )
             )
             if auto_commit:
-                await db.commit()
+                await commit_and_invalidate(db, "commissions:", "reports:")
             else:
                 await db.flush()
         return [_to_comm_resp(r) for r in reversals]
@@ -759,7 +765,7 @@ class CommissionService:
                 after_state={"staff_id": str(staff.id), "amount": str(row.commission_amount), "reason": req.reason},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "commissions:", "reports:")
         return _to_comm_resp(row)
 
     @staticmethod
@@ -819,7 +825,7 @@ class CommissionService:
                 after_state={"status": req.status, "payout_reference": row.payout_reference},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "commissions:", "reports:")
         return _to_comm_resp(row)
 
     # =========================================================================
@@ -839,22 +845,30 @@ class CommissionService:
         eff_branch, eff_staff = await CommissionService._resolve_viewing_scope(
             db=db, user=user, requested_branch_id=branch_id, requested_staff_id=staff_id
         )
-        stmt = (
-            select(StaffCommission)
-            .options(selectinload(StaffCommission.staff))
-            .where(StaffCommission.organization_id == user.organization_id)
+        cache_key = (
+            f"commissions:list:{user.organization_id}:{user_scope_key(user)}:"
+            f"{eff_branch}:{eff_staff}:{period_month}:{status_filter}:{limit}"
         )
-        if eff_branch:
-            stmt = stmt.where(StaffCommission.branch_id == eff_branch)
-        if eff_staff:
-            stmt = stmt.where(StaffCommission.staff_id == eff_staff)
-        if period_month:
-            stmt = stmt.where(StaffCommission.period_month == period_month)
-        if status_filter:
-            stmt = stmt.where(StaffCommission.status == status_filter)
 
-        rows = (await db.execute(stmt.order_by(desc(StaffCommission.created_at)).limit(limit))).scalars().all()
-        return [_to_comm_resp(r) for r in rows]
+        async def _load() -> List[StaffCommissionResponse]:
+            stmt = (
+                select(StaffCommission)
+                .options(selectinload(StaffCommission.staff))
+                .where(StaffCommission.organization_id == user.organization_id)
+            )
+            if eff_branch:
+                stmt = stmt.where(StaffCommission.branch_id == eff_branch)
+            if eff_staff:
+                stmt = stmt.where(StaffCommission.staff_id == eff_staff)
+            if period_month:
+                stmt = stmt.where(StaffCommission.period_month == period_month)
+            if status_filter:
+                stmt = stmt.where(StaffCommission.status == status_filter)
+
+            rows = (await db.execute(stmt.order_by(desc(StaffCommission.created_at)).limit(limit))).scalars().all()
+            return [_to_comm_resp(r) for r in rows]
+
+        return await cached_fetch(db, cache_key, 20.0, _load)
 
     @staticmethod
     async def get_commission_summaries(
@@ -967,7 +981,7 @@ class CommissionService:
                 after_state={"rows_exported": len(rows)},
             )
         )
-        await db.commit()
+        await commit_and_invalidate(db, "commissions:", "reports:")
         return buf.getvalue()
 
     @staticmethod
@@ -986,6 +1000,32 @@ class CommissionService:
         eff_branch, eff_staff = await CommissionService._resolve_viewing_scope(
             db=db, user=user, requested_branch_id=branch_id, requested_staff_id=staff_id
         )
+        cache_key = (
+            f"reports:staff_perf:{user.organization_id}:{user_scope_key(user)}:"
+            f"{from_date}:{to_date}:{eff_branch}:{eff_staff}"
+        )
+
+        async def _load() -> List[StaffPerformanceMetricItem]:
+            return await CommissionService._compute_staff_performance(
+                db=db,
+                user=user,
+                from_date=from_date,
+                to_date=to_date,
+                eff_branch=eff_branch,
+                eff_staff=eff_staff,
+            )
+
+        return await cached_fetch(db, cache_key, 30.0, _load)
+
+    @staticmethod
+    async def _compute_staff_performance(
+        db: AsyncSession,
+        user: UserSummary,
+        from_date: date,
+        to_date: date,
+        eff_branch: Optional[uuid.UUID],
+        eff_staff: Optional[uuid.UUID],
+    ) -> List[StaffPerformanceMetricItem]:
 
         staff_stmt = select(Staff).where(
             Staff.organization_id == user.organization_id,

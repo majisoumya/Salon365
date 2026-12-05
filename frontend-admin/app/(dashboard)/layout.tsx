@@ -7,6 +7,9 @@ import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
+import { installAdminFetchCache } from "@/lib/admin-cache";
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
 function ProtectedDashboardGuard({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
@@ -41,6 +44,10 @@ export default function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
+  useEffect(() => {
+    return installAdminFetchCache(API_BASE_URL);
+  }, []);
+
   return (
     <AuthProvider>
       <BranchProvider>

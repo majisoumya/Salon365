@@ -183,17 +183,18 @@ export default function StaffManagementPage() {
     if (!token || !activeBranch) return;
     setIsLoading(true);
     try {
-      // 1. Fetch staff for active branch
-      const res = await fetchWithBranch(`${API_BASE_URL}/branches/${activeBranch.id}/staff`);
-      if (res.ok) {
-        const data: StaffSummary[] = await res.json();
-        setStaffList(data);
-      }
+      const [res, srvRes] = await Promise.all([
+        fetchWithBranch(`${API_BASE_URL}/branches/${activeBranch.id}/staff`),
+        fetchWithBranch(`${API_BASE_URL}/branches/${activeBranch.id}/services`),
+      ]);
 
-      // 2. Fetch services configured at this branch
-      const srvRes = await fetchWithBranch(`${API_BASE_URL}/branches/${activeBranch.id}/services`);
-      if (srvRes.ok) {
-        const srvData = await srvRes.json();
+      const [data, srvData] = await Promise.all([
+        res.ok ? (res.json() as Promise<StaffSummary[]>) : Promise.resolve(null),
+        srvRes.ok ? srvRes.json() : Promise.resolve(null),
+      ]);
+
+      if (data) setStaffList(data);
+      if (srvData) {
         setBranchServices(
           srvData.map((bs: any) => ({
             id: bs.id,

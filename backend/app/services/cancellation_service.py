@@ -539,7 +539,7 @@ class CancellationService:
             updated_at=now_utc,
         )
         db.add(record)
-        await commit_and_invalidate(db, "availability:", "dashboard:")
+        await commit_and_invalidate(db, "availability:", "dashboard:", "appts:", "reports:", "wallets:", "cancellations:")
         await db.refresh(record)
 
         if isinstance(db, AsyncSession):

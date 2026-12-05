@@ -74,16 +74,16 @@ export function LandingNavbar({
             : "bg-[#FAF7F2]/85 backdrop-blur-sm border-b border-transparent"
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-4">
           {/* Brand Logo */}
-          <Link href="/" className="flex items-center gap-3 min-w-0 group">
-            <div className="w-10 h-10 rounded-full border border-[#C4A46C]/60 bg-white flex items-center justify-center shrink-0 transition-colors group-hover:border-[#B87C76]">
-              <span className="font-editorial text-lg font-semibold text-[#231F20] tracking-tight">
+          <Link href="/" className="flex items-center gap-2 sm:gap-3 min-w-0 group">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full border border-[#C4A46C]/60 bg-white flex items-center justify-center shrink-0 transition-colors group-hover:border-[#B87C76]">
+              <span className="font-editorial text-base sm:text-lg font-semibold text-[#231F20] tracking-tight">
                 S
               </span>
             </div>
             <div className="min-w-0">
-              <span className="font-editorial text-xl sm:text-2xl font-semibold tracking-tight text-[#231F20] block truncate">
+              <span className="font-editorial text-lg sm:text-2xl font-semibold tracking-tight text-[#231F20] block truncate">
                 {salonName}
               </span>
               <span className="text-[10px] uppercase tracking-[0.22em] text-[#7A6F6A] hidden sm:block">

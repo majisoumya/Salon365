@@ -234,7 +234,7 @@ export function ServicesShowcase({
                       </div>
 
                       {/* Price, Duration & Book Now */}
-                      <div className="pt-5 mt-5 border-t border-[#E8DFD5]/80 flex items-center justify-between gap-3">
+                      <div className="pt-5 mt-5 border-t border-[#E8DFD5]/80 flex flex-wrap items-center justify-between gap-2.5">
                         <div className="flex items-center gap-3">
                           <span className="text-base font-semibold text-[#231F20]">
                             {formatInr(svc.base_price)}
@@ -248,7 +248,7 @@ export function ServicesShowcase({
                         <a
                           href={bookUrl}
                           onClick={(e) => onBookClick(e, bookUrl)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-[#231F20] hover:text-[#B87C76] transition-colors"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#E8DFD5] bg-white px-3.5 py-1.5 text-xs font-semibold uppercase tracking-[0.1em] text-[#231F20] hover:border-[#B87C76] hover:text-[#B87C76] transition-colors shrink-0"
                         >
                           <span>Book Now</span>
                           <ArrowRight className="w-3.5 h-3.5" />

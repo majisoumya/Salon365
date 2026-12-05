@@ -1030,40 +1030,33 @@ export default function CustomerBookingPage() {
   // ============================================================================
 
   return (
-    <div className="min-h-screen bg-[#FCF9F5] text-[#1D1518] flex flex-col relative overflow-x-hidden">
-      {/* Ambient Light-Luxury Gradient Orbs */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-        <div className="absolute -top-28 -left-24 w-[380px] h-[380px] rounded-full bg-rose-200/45 blur-[100px] animate-float-orb" />
-        <div className="absolute top-[30%] -right-24 w-[420px] h-[420px] rounded-full bg-amber-100/65 blur-[110px] animate-float-orb-reverse" />
-        <div className="absolute inset-0 bg-luxury-grid opacity-45" />
-      </div>
-
-      {/* Top Luminous Glass Header */}
-      <header className="border-b border-rose-100/90 glass-light sticky top-0 z-40 shadow-[0_6px_24px_rgba(30,15,20,0.04)]">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+    <div className="min-h-screen bg-[#FAF7F2] text-[#231F20] flex flex-col relative overflow-x-hidden">
+      {/* Top Quiet-Luxury Header */}
+      <header className="border-b border-[#E8DFD5] bg-[#FAF7F2]/95 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <Link href="/" className="flex items-center gap-2.5 group min-w-0">
-            <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-rose-600 to-pink-600 text-white font-black flex items-center justify-center text-xs shadow-md shadow-rose-500/25 transition-transform duration-300 group-hover:rotate-6 shrink-0">
-              <Scissors className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-full border border-[#C4A46C]/70 bg-white text-[#231F20] flex items-center justify-center shrink-0 transition-colors group-hover:border-[#B87C76]">
+              <span className="font-editorial text-lg font-semibold">S</span>
             </div>
             <div className="min-w-0">
-              <span className="font-editorial font-bold tracking-tight text-base text-[#1D1518] block truncate">
+              <span className="font-editorial font-semibold tracking-tight text-lg text-[#231F20] block truncate">
                 {activeBranch ? activeBranch.name : "Salon360"}
               </span>
-              <p className="text-[10px] uppercase tracking-[0.16em] text-rose-700/75 font-semibold">
-                Live Salon Concierge
+              <p className="text-[10px] uppercase tracking-[0.18em] text-[#7A6F6A] font-medium hidden sm:block">
+                Appointment Concierge
               </p>
             </div>
           </Link>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {/* Branch Selector Pill if multiple branches exist */}
             {branches.length > 1 && currentStep < 5 && (
-              <div className="hidden sm:flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-full border border-rose-200/80 text-xs shadow-sm">
-                <Building2 className="w-3.5 h-3.5 text-rose-500" />
+              <div className="hidden sm:flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-full border border-[#E8DFD5] text-xs">
+                <Building2 className="w-3.5 h-3.5 text-[#B87C76]" />
                 <select
                   value={selectedBranchId}
                   onChange={(e) => setSelectedBranchId(e.target.value)}
-                  className="bg-transparent text-xs font-semibold text-[#1D1518] outline-none cursor-pointer"
+                  className="bg-transparent text-xs font-medium text-[#231F20] outline-none cursor-pointer"
                 >
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -1076,8 +1069,8 @@ export default function CustomerBookingPage() {
 
             {/* Active Hold Countdown Badge */}
             {holdSecondsRemaining > 0 && currentStep >= 2 && currentStep < 5 && (
-              <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-300/80 text-amber-800 px-3 py-1.5 rounded-full text-xs font-bold shadow-sm">
-                <Clock className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
+              <div className="flex items-center gap-1.5 bg-[#FDF1EC] border border-[#EED6CC] text-[#7B5955] px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold">
+                <Clock className="w-3.5 h-3.5 text-[#B87C76]" />
                 <span>Held {formatCountdown(holdSecondsRemaining)}</span>
               </div>
             )}
@@ -1086,7 +1079,7 @@ export default function CustomerBookingPage() {
             {customer ? (
               <Link
                 href="/account"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-rose-200/80 bg-white hover:bg-rose-50/70 text-xs font-semibold transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-[#E8DFD5] bg-white hover:border-[#B87C76] text-xs font-medium transition-colors"
               >
                 {customer.profile_image_url ? (
                   <img
@@ -1095,12 +1088,12 @@ export default function CustomerBookingPage() {
                     className="w-5 h-5 rounded-full object-cover"
                   />
                 ) : (
-                  <Wallet className="w-3.5 h-3.5 text-emerald-600" />
+                  <Wallet className="w-3.5 h-3.5 text-[#B87C76]" />
                 )}
-                <span className="hidden md:inline max-w-[90px] truncate text-[#1D1518]">
+                <span className="hidden md:inline max-w-[90px] truncate text-[#231F20]">
                   {customer.full_name}
                 </span>
-                <span className="text-emerald-700 font-bold">
+                <span className="text-[#6F4E4A] font-semibold">
                   ₹{Number(customer.wallet_balance || 0).toLocaleString("en-IN")}
                 </span>
               </Link>
@@ -1108,9 +1101,9 @@ export default function CustomerBookingPage() {
               <button
                 type="button"
                 onClick={() => openAuthModal("login")}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-rose-200 bg-white hover:bg-rose-50 text-xs font-semibold transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#E8DFD5] bg-white hover:border-[#B87C76] text-xs font-medium transition-colors"
               >
-                <User className="w-3.5 h-3.5 text-rose-600" />
+                <User className="w-3.5 h-3.5 text-[#B87C76]" />
                 <span>Sign In</span>
               </button>
             )}
@@ -1180,9 +1173,9 @@ export default function CustomerBookingPage() {
         ) : (
           <div className="grid lg:grid-cols-12 gap-7 items-start">
             <div className={`${currentStep < 5 ? "lg:col-span-8" : "lg:col-span-12 max-w-3xl mx-auto w-full"} space-y-6`}>
-        {/* Modern 3D Pill Stepper (Steps 1 to 4) */}
+        {/* Quiet Luxury Pill Stepper (Steps 1 to 4) */}
         {currentStep < 5 && (
-          <div className="rounded-2xl bg-white/90 border border-rose-100 p-2.5 sm:p-3 shadow-sm">
+          <div className="rounded-md bg-white border border-[#E8DFD5] p-2 sm:p-2.5">
             <div className="grid grid-cols-4 gap-1.5 sm:gap-2 text-xs">
               {[
                 { num: 1, label: "Treatment" },
@@ -1195,26 +1188,26 @@ export default function CustomerBookingPage() {
                 return (
                   <div
                     key={st.num}
-                    className={`flex items-center justify-center sm:justify-start gap-2 rounded-xl px-2.5 py-2 transition-all ${
+                    className={`flex items-center justify-center sm:justify-start gap-2 rounded-sm px-2 py-2 transition-colors ${
                       active
-                        ? "bg-gradient-to-r from-rose-600 to-pink-600 text-white shadow-md shadow-rose-500/20"
+                        ? "bg-[#231F20] text-white"
                         : done
-                        ? "bg-rose-50 text-rose-700 border border-rose-200/70"
-                        : "bg-[#FCF9F5] text-[#7A666D]"
+                        ? "bg-[#FDF1EC] text-[#7B5955] border border-[#EED6CC]"
+                        : "bg-[#FAF7F2] text-[#7A6F6A]"
                     }`}
                   >
                     <span
-                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0 ${
                         active
-                          ? "bg-white text-rose-600"
+                          ? "bg-white text-[#231F20]"
                           : done
-                          ? "bg-rose-600 text-white"
-                          : "bg-white border border-rose-100 text-[#7A666D]"
+                          ? "bg-[#B87C76] text-white"
+                          : "bg-white border border-[#E8DFD5] text-[#7A6F6A]"
                       }`}
                     >
                       {done ? "✓" : st.num}
                     </span>
-                    <span className="hidden sm:inline font-semibold truncate">
+                    <span className="hidden sm:inline font-medium truncate">
                       {st.label}
                     </span>
                   </div>
@@ -1307,36 +1300,36 @@ export default function CustomerBookingPage() {
                     <div
                       key={srv.id}
                       onClick={() => setSelectedService(srv)}
-                      className={`card-3d-hover p-5 rounded-3xl border transition-all cursor-pointer relative flex flex-col justify-between ${
+                      className={`p-5 rounded-md border transition-all cursor-pointer relative flex flex-col justify-between ${
                         isSelected
-                          ? "border-rose-500 bg-rose-50/70 shadow-lg shadow-rose-500/15 ring-1 ring-rose-300"
-                          : "border-rose-100 bg-white hover:border-rose-300 shadow-sm"
+                          ? "border-[#B87C76] bg-[#FDF1EC] shadow-sm"
+                          : "border-[#E8DFD5] bg-white hover:border-[#C4A46C]"
                       }`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-2">
-                          <h4 className="font-editorial font-bold text-base text-[#1D1518]">
+                          <h4 className="font-editorial font-semibold text-lg text-[#231F20]">
                             {srv.name}
                           </h4>
-                          <span className="font-black text-sm text-rose-700 font-mono shrink-0">
+                          <span className="font-semibold text-sm text-[#231F20] shrink-0">
                             ₹{srv.base_price}
                           </span>
                         </div>
                         {srv.description && (
-                          <p className="text-xs text-[#5C4B51] mt-1.5 line-clamp-2 leading-relaxed">
+                          <p className="text-xs text-[#5F5753] mt-1.5 line-clamp-2 leading-relaxed">
                             {srv.description}
                           </p>
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between pt-3.5 mt-3 border-t border-rose-100/80 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3.5 mt-3 border-t border-[#E8DFD5]/80 text-xs">
                         <div className="flex items-center gap-2">
-                          <span className="flex items-center gap-1 text-[11px] text-[#6D5A60] font-semibold">
-                            <Clock className="w-3 h-3 text-rose-500" />
+                          <span className="flex items-center gap-1 text-[11px] text-[#6E6560] font-medium">
+                            <Clock className="w-3 h-3 text-[#B87C76]" />
                             {srv.duration_min} mins
                           </span>
                           {srv.category_name && (
-                            <Badge variant="outline" className="text-[10px] py-0 px-2 border-rose-200 text-rose-700 bg-rose-50/50">
+                            <Badge variant="outline" className="text-[10px] py-0 px-2 border-[#E8DFD5] text-[#6E6560] bg-[#FAF7F2]">
                               {srv.category_name}
                             </Badge>
                           )}
@@ -1345,7 +1338,7 @@ export default function CustomerBookingPage() {
                         <Button
                           size="sm"
                           variant={isSelected ? "primary" : "outline"}
-                          className="btn-shimmer h-8 rounded-full px-4 text-xs font-bold"
+                          className="h-8 rounded-full px-4 text-xs font-medium shrink-0"
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedService(srv);
@@ -2252,95 +2245,95 @@ export default function CustomerBookingPage() {
         )}
             </div>
 
-            {/* Live 3D Concierge Summary Sidebar (Desktop, Steps 1-4) */}
+            {/* Live Quiet-Luxury Concierge Summary Sidebar (Desktop, Steps 1-4) */}
             {currentStep < 5 && (
               <aside className="hidden lg:block lg:col-span-4 sticky top-24">
-                <div className="card-3d-hover rounded-3xl bg-white/95 border border-rose-100 p-6 shadow-[0_24px_60px_-24px_rgba(190,64,98,0.18)] space-y-5">
-                  <div className="flex items-center justify-between border-b border-rose-100 pb-4">
+                <div className="rounded-md bg-white border border-[#E8DFD5] p-6 shadow-[0_14px_40px_-24px_rgba(35,31,32,0.12)] space-y-5">
+                  <div className="flex items-center justify-between border-b border-[#E8DFD5] pb-4">
                     <div>
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-rose-600">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[#8B645E]">
                         Live Concierge
                       </p>
-                      <h3 className="font-editorial text-xl font-bold text-[#1D1518]">
+                      <h3 className="font-editorial text-2xl font-medium text-[#231F20]">
                         Your Appointment
                       </h3>
                     </div>
-                    <div className="w-10 h-10 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600">
-                      <Sparkles className="w-5 h-5" />
+                    <div className="w-10 h-10 rounded-full bg-[#FAF7F2] border border-[#E8DFD5] flex items-center justify-center text-[#B87C76]">
+                      <Sparkles className="w-4 h-4" />
                     </div>
                   </div>
 
-                  <div className="space-y-3.5 text-xs">
-                    <div className="rounded-2xl bg-[#FCF9F5] border border-rose-100/80 p-3.5">
-                      <p className="text-[10px] uppercase font-bold tracking-wider text-[#7A666D]">
+                  <div className="space-y-3 text-xs">
+                    <div className="rounded-sm bg-[#FAF7F2] border border-[#E8DFD5]/80 p-3.5">
+                      <p className="text-[10px] uppercase font-semibold tracking-wider text-[#7A6F6A]">
                         Studio Location
                       </p>
-                      <p className="font-bold text-sm text-[#1D1518] mt-0.5">
+                      <p className="font-semibold text-sm text-[#231F20] mt-0.5">
                         {activeBranch?.name || "Selecting studio..."}
                       </p>
                       {activeBranch?.city && (
-                        <p className="text-[11px] text-[#6D5A60]">{activeBranch.city}</p>
+                        <p className="text-[11px] text-[#5F5753]">{activeBranch.city}</p>
                       )}
                     </div>
 
-                    <div className="rounded-2xl bg-[#FCF9F5] border border-rose-100/80 p-3.5">
-                      <p className="text-[10px] uppercase font-bold tracking-wider text-[#7A666D]">
+                    <div className="rounded-sm bg-[#FAF7F2] border border-[#E8DFD5]/80 p-3.5">
+                      <p className="text-[10px] uppercase font-semibold tracking-wider text-[#7A6F6A]">
                         Selected Treatment
                       </p>
                       {selectedService ? (
                         <div className="mt-1 flex items-start justify-between gap-2">
                           <div>
-                            <p className="font-bold text-sm text-[#1D1518]">
+                            <p className="font-semibold text-sm text-[#231F20]">
                               {selectedService.name}
                             </p>
-                            <p className="text-[11px] text-[#6D5A60]">
+                            <p className="text-[11px] text-[#5F5753]">
                               {selectedService.duration_min} mins
                             </p>
                           </div>
-                          <span className="font-extrabold text-sm text-rose-700">
+                          <span className="font-semibold text-sm text-[#231F20]">
                             ₹{selectedService.base_price}
                           </span>
                         </div>
                       ) : (
-                        <p className="text-xs text-[#8C757D] mt-1 italic">
-                          Choose a ritual from the menu
+                        <p className="text-xs text-[#7A6F6A] mt-1 italic">
+                          Choose a treatment from the menu
                         </p>
                       )}
                     </div>
 
-                    <div className="rounded-2xl bg-[#FCF9F5] border border-rose-100/80 p-3.5">
-                      <p className="text-[10px] uppercase font-bold tracking-wider text-[#7A666D]">
+                    <div className="rounded-sm bg-[#FAF7F2] border border-[#E8DFD5]/80 p-3.5">
+                      <p className="text-[10px] uppercase font-semibold tracking-wider text-[#7A6F6A]">
                         Date, Time &amp; Specialist
                       </p>
                       {selectedSlot ? (
                         <div className="mt-1 space-y-0.5">
-                          <p className="font-bold text-sm text-[#1D1518]">
-                            {selectedDate} • {selectedSlot.local_start_time}
+                          <p className="font-semibold text-sm text-[#231F20]">
+                            {selectedDate} &bull; {selectedSlot.local_start_time}
                           </p>
-                          <p className="text-[11px] text-rose-700 font-semibold">
+                          <p className="text-[11px] text-[#8B645E] font-medium">
                             with {selectedSlot.staff_name}
                           </p>
                         </div>
                       ) : (
-                        <p className="text-xs text-[#8C757D] mt-1 italic">
-                          Pick a date &amp; live chair slot
+                        <p className="text-xs text-[#7A6F6A] mt-1 italic">
+                          Pick a date &amp; available time slot
                         </p>
                       )}
                     </div>
 
                     {quote && (
-                      <div className="rounded-2xl bg-rose-50/70 border border-rose-200/80 p-3.5 space-y-1.5">
-                        <div className="flex items-center justify-between text-[#5C4B51]">
+                      <div className="rounded-sm bg-[#FDF1EC] border border-[#EED6CC] p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between text-[#5F5753]">
                           <span>Total Estimate</span>
-                          <span className="font-bold text-[#1D1518]">₹{quote.grand_total}</span>
+                          <span className="font-semibold text-[#231F20]">₹{quote.grand_total}</span>
                         </div>
                         {Number(quote.discount_total) > 0 && (
                           <div className="flex items-center justify-between text-emerald-700">
                             <span>Savings</span>
-                            <span className="font-bold">-₹{quote.discount_total}</span>
+                            <span className="font-semibold">-₹{quote.discount_total}</span>
                           </div>
                         )}
-                        <div className="flex items-center justify-between pt-1.5 border-t border-rose-200/60 font-bold text-sm text-rose-700">
+                        <div className="flex items-center justify-between pt-1.5 border-t border-[#EED6CC] font-semibold text-sm text-[#231F20]">
                           <span>Payable Now</span>
                           <span>₹{quote.payable_now ?? quote.advance_required}</span>
                         </div>
@@ -2348,8 +2341,8 @@ export default function CustomerBookingPage() {
                     )}
                   </div>
 
-                  <div className="pt-1 flex items-center gap-2 text-[11px] text-[#6D5A60]">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div className="pt-1 flex items-center gap-2 text-[11px] text-[#5F5753]">
+                    <ShieldCheck className="w-4 h-4 text-[#B87C76] shrink-0" />
                     <span>Zero double-booking guarantee with instant confirmation.</span>
                   </div>
                 </div>
@@ -2360,8 +2353,8 @@ export default function CustomerBookingPage() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-rose-100 py-6 mt-12 bg-white/80 text-center text-xs text-[#6D5A60]">
-        <p>© 2026 Salon360. Luminous Hair, Skin &amp; Bridal Sanctuary.</p>
+      <footer className="border-t border-[#E8DFD5] py-6 mt-12 bg-white text-center text-xs text-[#6E6560]">
+        <p>&copy; {new Date().getFullYear()} Salon360. Quiet Luxury Salon Experience.</p>
       </footer>
     </div>
   );

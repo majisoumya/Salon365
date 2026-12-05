@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { ArrowRight, MapPin } from "lucide-react";
 import { BranchSummary } from "./types";
 
@@ -12,6 +12,33 @@ interface HeroSectionProps {
   onBookClick: (e: React.MouseEvent, targetUrl: string) => void;
 }
 
+const HERO_GALLERY_TABS = [
+  {
+    id: "lounge",
+    label: "Salon Lounge",
+    caption: "Sunlit styling suites & serene welcome",
+    image: "/images/hero-salon.jpg",
+  },
+  {
+    id: "hair",
+    label: "Hair Artistry",
+    caption: "Bespoke cuts, gloss & dimensional colour",
+    image: "/images/gallery-hair.jpg",
+  },
+  {
+    id: "spa",
+    label: "Botanical Spa",
+    caption: "Restorative skin & scalp rituals",
+    image: "/images/gallery-spa.jpg",
+  },
+  {
+    id: "bridal",
+    label: "Bridal Studio",
+    caption: "Timeless bridal & occasion styling",
+    image: "/images/gallery-bridal.jpg",
+  },
+];
+
 export function HeroSection({
   salonName,
   activeBranch,
@@ -19,10 +46,13 @@ export function HeroSection({
   bookingHref,
   onBookClick,
 }: HeroSectionProps) {
+  const [activeTabIdx, setActiveTabIdx] = useState(0);
+  const currentVisual = HERO_GALLERY_TABS[activeTabIdx] || HERO_GALLERY_TABS[0];
+
   return (
     <section
       id="home"
-      className="relative bg-[#FAF7F2] pt-8 pb-12 sm:pt-14 sm:pb-16 lg:pt-16 lg:pb-20 border-b border-[#E8DFD5]"
+      className="relative bg-[#FAF7F2] pt-8 pb-14 sm:pt-14 sm:pb-20 border-b border-[#E8DFD5]"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
@@ -30,8 +60,8 @@ export function HeroSection({
           <div className="lg:col-span-6 space-y-6">
             {activeBranch && (
               <div className="inline-flex items-center gap-2 text-xs uppercase tracking-[0.2em] text-[#7A6F6A] font-medium">
-                <MapPin className="w-3.5 h-3.5 text-[#B87C76]" />
-                <span>
+                <MapPin className="w-3.5 h-3.5 text-[#B87C76] shrink-0" />
+                <span className="truncate">
                   {activeBranch.name} &bull; {activeBranch.city}
                 </span>
               </div>
@@ -49,12 +79,12 @@ export function HeroSection({
               rituals, and thoughtful beauty care — tailored around your schedule.
             </p>
 
-            {/* Primary & Secondary CTAs (Inspired by Reference 1) */}
-            <div className="flex flex-wrap items-center gap-5 pt-2">
+            {/* Primary & Secondary CTAs (Zero overlap on mobile & desktop) */}
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3.5 sm:gap-5 pt-2">
               <a
                 href={bookingHref}
                 onClick={(e) => onBookClick(e, bookingHref)}
-                className="inline-flex items-center gap-2 rounded-md border border-[#C4A46C] bg-white px-7 py-3.5 text-sm font-medium text-[#231F20] shadow-[0_6px_20px_rgba(35,31,32,0.06)] hover:bg-[#F8ECE8] hover:border-[#B87C76] hover:-translate-y-0.5 transition-all"
+                className="inline-flex items-center justify-center gap-2 rounded-md border border-[#C4A46C] bg-white px-7 py-3.5 text-sm font-medium text-[#231F20] shadow-[0_6px_20px_rgba(35,31,32,0.06)] hover:bg-[#F8ECE8] hover:border-[#B87C76] hover:-translate-y-0.5 transition-all"
               >
                 <span>Book Your Appointment</span>
                 <ArrowRight className="w-4 h-4 text-[#B87C76]" />
@@ -62,14 +92,14 @@ export function HeroSection({
 
               <a
                 href="#services"
-                className="text-sm font-medium text-[#4C4441] underline underline-offset-8 decoration-[#C4A46C] hover:text-[#231F20] transition-colors py-2"
+                className="inline-flex items-center justify-center text-sm font-medium text-[#4C4441] underline underline-offset-8 decoration-[#C4A46C] hover:text-[#231F20] transition-colors py-2.5"
               >
                 Explore Our Services
               </a>
             </div>
 
             {/* Grounded Fact Strip */}
-            <div className="pt-4 flex flex-wrap items-center gap-6 text-xs text-[#6E6560] border-t border-[#E8DFD5]/80">
+            <div className="pt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#6E6560] border-t border-[#E8DFD5]/80">
               {serviceCount > 0 && (
                 <span>
                   <strong className="font-semibold text-[#231F20]">
@@ -93,25 +123,45 @@ export function HeroSection({
             </div>
           </div>
 
-          {/* Right Editorial Image Column */}
+          {/* Right Interactive Editorial Image Column */}
           <div className="lg:col-span-6">
-            <div className="relative mx-auto max-w-xl">
-              <div className="aspect-[4/4.3] sm:aspect-[4/4] overflow-hidden rounded-sm bg-[#EFE6DC] shadow-[0_24px_60px_-24px_rgba(35,31,32,0.22)]">
+            <div className="relative mx-auto max-w-xl space-y-3">
+              <div className="relative aspect-[4/3.8] sm:aspect-[4/3.6] overflow-hidden rounded-sm bg-[#EFE6DC] shadow-[0_24px_60px_-24px_rgba(35,31,32,0.22)]">
                 <img
-                  src="/images/hero-salon.jpg"
-                  alt={`${salonName} serene salon styling lounge and treatment sanctuary`}
+                  key={currentVisual.image}
+                  src={currentVisual.image}
+                  alt={`${salonName} — ${currentVisual.caption}`}
                   className="w-full h-full object-cover animate-hero-reveal"
                 />
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#231F20]/70 via-[#231F20]/20 to-transparent p-4 sm:p-5 text-white">
+                  <p className="text-[10px] uppercase tracking-[0.2em] text-white/80 font-medium">
+                    {currentVisual.label}
+                  </p>
+                  <p className="font-editorial text-lg sm:text-xl font-medium">
+                    {currentVisual.caption}
+                  </p>
+                </div>
               </div>
 
-              {/* Anchored Editorial Note Strip (Inspired by Reference 1) */}
-              <div className="mt-4 sm:mt-0 sm:absolute sm:-bottom-5 sm:left-6 sm:right-6 bg-white border border-[#E8DFD5] px-5 py-3.5 shadow-sm flex items-center justify-between gap-4">
-                <span className="text-[11px] uppercase tracking-[0.2em] text-[#5F5753] font-medium">
-                  Hair Artistry &bull; Botanical Skin &bull; Bridal Studio
-                </span>
-                <span className="hidden sm:inline text-xs font-medium text-[#B87C76] shrink-0">
-                  Online Booking Open
-                </span>
+              {/* Interactive Space Switcher Pills (Cleanly scrollable on phone) */}
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {HERO_GALLERY_TABS.map((tab, idx) => {
+                  const active = idx === activeTabIdx;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTabIdx(idx)}
+                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-medium border transition-all ${
+                        active
+                          ? "bg-[#231F20] text-white border-[#231F20]"
+                          : "bg-white text-[#5F5753] border-[#E8DFD5] hover:border-[#B87C76]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>

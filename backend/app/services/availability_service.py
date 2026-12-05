@@ -441,12 +441,25 @@ class AvailabilityService:
         # Sort candidate slots by start time, then staff name
         candidate_slots.sort(key=lambda s: (s.start_at, s.staff_name))
 
+        empty_reason = None
+        if not candidate_slots:
+            local_today = now_utc.astimezone(tz).date()
+            if target_date == local_today:
+                empty_reason = (
+                    "No remaining slots available for today. Please select tomorrow or another date."
+                )
+            else:
+                empty_reason = (
+                    "No stylists are scheduled or available for this service on the selected date."
+                )
+
         return AvailabilityDayResponse(
             branch_id=branch.id,
             branch_name=branch.name,
             timezone=branch.timezone,
             date=target_date,
             is_open=True,
+            closed_reason=empty_reason,
             eligible_staff=eligible_staff_summaries,
             slots=candidate_slots,
         )

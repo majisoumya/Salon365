@@ -333,9 +333,9 @@ class StaffManagementService:
         db.add(staff)
         await db.flush()
 
-        # Seed default Mon-Sat schedule (10:00 - 19:00 with 13:30 - 14:30 lunch break)
+        # Seed default 7-day schedule (10:00 - 19:00 with 13:30 - 14:30 lunch break)
         default_schedules = []
-        for day in range(6):  # 0=Monday to 5=Saturday
+        for day in range(7):  # 0=Monday to 6=Sunday
             default_schedules.append(
                 StaffSchedule(
                     staff_id=staff.id,

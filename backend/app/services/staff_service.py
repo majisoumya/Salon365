@@ -356,6 +356,24 @@ class StaffManagementService:
             )
         db.add_all(default_schedules)
 
+        # Auto-assign active branch services for newly created bookable staff
+        if staff.is_bookable:
+            active_bs_ids = (
+                await db.execute(
+                    select(BranchService.id).where(
+                        BranchService.branch_id == staff.branch_id,
+                        BranchService.is_active == True,
+                    )
+                )
+            ).scalars().all()
+            if active_bs_ids:
+                db.add_all(
+                    [
+                        StaffServiceModel(staff_id=staff.id, branch_service_id=bs_id)
+                        for bs_id in active_bs_ids
+                    ]
+                )
+
         # Audit log
         db.add(
             AuditLog(

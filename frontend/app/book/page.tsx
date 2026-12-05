@@ -170,6 +170,7 @@ export default function CustomerBookingPage() {
   const [slots, setSlots] = useState<AvailableSlot[]>([]);
   const [isLoadingSlots, setIsLoadingSlots] = useState<boolean>(false);
   const [selectedSlot, setSelectedSlot] = useState<AvailableSlot | null>(null);
+  const [availabilityReason, setAvailabilityReason] = useState<string | null>(null);
 
   // Temporary Slot Hold
   const [activeHoldId, setActiveHoldId] = useState<string | null>(() => {
@@ -410,8 +411,10 @@ export default function CustomerBookingPage() {
       if (res.ok) {
         const data = await res.json();
         setSlots(data.slots || []);
+        setAvailabilityReason(data.closed_reason || null);
       } else {
         setSlots([]);
+        setAvailabilityReason(null);
       }
     } catch (err) {
       console.error("Failed to query availability engine", err);
@@ -1513,7 +1516,8 @@ export default function CustomerBookingPage() {
                     No openings found for this date or stylist
                   </p>
                   <p className="text-[11px] text-muted-foreground max-w-sm mx-auto">
-                    Try choosing &quot;Any Stylist&quot; or selecting another date on the calendar above.
+                    {availabilityReason ||
+                      "Try choosing \"Any Stylist\" or selecting another date on the calendar above."}
                   </p>
                 </div>
               ) : (

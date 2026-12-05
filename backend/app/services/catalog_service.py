@@ -13,6 +13,7 @@ from app.core.cache import cached_fetch, commit_and_invalidate
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.catalog import BranchService, Service, ServiceCategory, ServicePrice
+from app.models.staff import Staff, StaffService
 from app.models.tenancy import Branch, Organization
 from app.schemas.auth import UserSummary
 from app.schemas.catalog import (
@@ -487,6 +488,16 @@ class CatalogService:
                     is_active=True,
                 )
                 db.add(branch_svc)
+                await db.flush()
+                staff_ids_res = await db.execute(
+                    select(Staff.id).where(
+                        Staff.branch_id == b_id,
+                        Staff.is_active == True,
+                        Staff.is_bookable == True,
+                    )
+                )
+                for s_id in staff_ids_res.scalars().all():
+                    db.add(StaffService(staff_id=s_id, branch_service_id=branch_svc.id))
             branches_count = len(branch_ids)
 
         # Audit log
@@ -802,6 +813,15 @@ class CatalogService:
             )
             db.add(bs)
             await db.flush()
+            staff_ids_res = await db.execute(
+                select(Staff.id).where(
+                    Staff.branch_id == branch_id,
+                    Staff.is_active == True,
+                    Staff.is_bookable == True,
+                )
+            )
+            for s_id in staff_ids_res.scalars().all():
+                db.add(StaffService(staff_id=s_id, branch_service_id=bs.id))
 
         db.add(
             AuditLog(

@@ -4,54 +4,55 @@
 
 :root {
   color-scheme: light;
-  --background: 36 33% 98%;
-  --foreground: 20 20% 12%;
+  --background: 34 38% 97%;
+  --foreground: 345 6% 13%;
 
   --card: 0 0% 100%;
-  --card-foreground: 20 20% 12%;
+  --card-foreground: 345 6% 13%;
 
-  --primary: 342 75% 52%;
+  --primary: 6 31% 59%;
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 342 75% 45%;
+  --primary-hover: 6 31% 52%;
 
-  --secondary: 34 25% 94%;
-  --secondary-foreground: 20 18% 18%;
+  --secondary: 30 30% 92%;
+  --secondary-foreground: 345 6% 18%;
 
-  --muted: 34 18% 93%;
-  --muted-foreground: 20 10% 42%;
+  --muted: 30 22% 91%;
+  --muted-foreground: 20 7% 36%;
 
-  --accent: 342 70% 95%;
-  --accent-foreground: 342 75% 42%;
+  --accent: 14 48% 94%;
+  --accent-foreground: 6 31% 45%;
 
-  --destructive: 0 84% 58%;
+  --destructive: 0 72% 51%;
   --destructive-foreground: 0 0% 100%;
 
-  --success: 152 69% 38%;
+  --success: 152 55% 38%;
   --success-foreground: 0 0% 100%;
 
-  --warning: 38 92% 48%;
+  --warning: 38 82% 48%;
   --warning-foreground: 0 0% 100%;
 
-  --border: 32 18% 89%;
-  --input: 32 18% 89%;
-  --ring: 342 75% 52%;
+  --border: 30 22% 87%;
+  --input: 30 22% 87%;
+  --ring: 6 31% 59%;
 
-  --radius: 0.85rem;
+  --radius: 0.75rem;
 }
 
 html,
 body {
   color-scheme: light;
-  color: hsl(var(--foreground));
-  background: #fcf9f5;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: #231f20;
+  background: #faf7f2;
+  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, sans-serif;
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
 }
 
-/* Custom scrollbars */
+/* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -60,14 +61,13 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: hsl(var(--border));
+  background: #dcd2c8;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground));
+  background: #b8aba0;
 }
 
-/* Mobile horizontal pill & carousel helpers */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -77,230 +77,28 @@ body {
 }
 
 .font-editorial {
-  font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
-  letter-spacing: -0.02em;
+  font-family: var(--font-serif), Georgia, "Palatino Linotype", serif;
+  letter-spacing: -0.015em;
 }
 
-/* ==========================================================================
-   3D Perspective & Extreme Motion Utilities (Light Luxury Salon Theme)
-   ========================================================================== */
-.perspective-1200 {
-  perspective: 1200px;
-}
-
-.preserve-3d {
-  transform-style: preserve-3d;
-}
-
-.backface-hidden {
-  backface-visibility: hidden;
-}
-
-.translate-z-20 {
-  transform: translateZ(20px);
-}
-
-.translate-z-40 {
-  transform: translateZ(40px);
-}
-
-@keyframes float3d {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg);
-  }
-  25% {
-    transform: translate3d(0, -8px, 12px) rotateX(2deg) rotateY(-2deg);
-  }
-  50% {
-    transform: translate3d(0, -14px, 18px) rotateX(-1deg) rotateY(2.5deg);
-  }
-  75% {
-    transform: translate3d(0, -6px, 8px) rotateX(1.5deg) rotateY(1deg);
-  }
-}
-
-@keyframes floatOrb {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(18px, -22px, 0) scale(1.06);
-  }
-}
-
-@keyframes floatOrbReverse {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(-20px, 16px, 0) scale(0.95);
-  }
-}
-
-@keyframes shimmerSweep {
-  0% {
-    transform: translateX(-140%) skewX(-20deg);
-  }
-  100% {
-    transform: translateX(240%) skewX(-20deg);
-  }
-}
-
-@keyframes marqueeScroll {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  100% {
-    transform: translate3d(-50%, 0, 0);
-  }
-}
-
-@keyframes spinOrbital {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes pulseHalo {
-  0% {
-    transform: scale(0.95);
-    opacity: 0.7;
-  }
-  70% {
-    transform: scale(1.45);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.45);
-    opacity: 0;
-  }
-}
-
-@keyframes riseReveal {
+/* Subtle hero load zoom */
+@keyframes heroImageReveal {
   0% {
     opacity: 0;
-    transform: translate3d(0, 26px, 0) scale(0.97);
+    transform: scale(1.04);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: scale(1);
   }
 }
 
-@keyframes morphBlob {
-  0%, 100% {
-    border-radius: 60% 40% 55% 45% / 55% 45% 55% 45%;
-  }
-  33% {
-    border-radius: 45% 55% 40% 60% / 60% 35% 65% 40%;
-  }
-  66% {
-    border-radius: 55% 45% 60% 40% / 40% 60% 40% 60%;
-  }
-}
-
-.animate-float-3d {
-  animation: float3d 7s ease-in-out infinite;
-}
-
-.animate-float-orb {
-  animation: floatOrb 11s ease-in-out infinite;
-}
-
-.animate-float-orb-reverse {
-  animation: floatOrbReverse 13s ease-in-out infinite;
-}
-
-.animate-marquee {
-  display: flex;
-  width: max-content;
-  animation: marqueeScroll 28s linear infinite;
-}
-
-.animate-marquee:hover {
-  animation-play-state: paused;
-}
-
-.animate-spin-orbital {
-  animation: spinOrbital 24s linear infinite;
-}
-
-.animate-pulse-halo {
-  animation: pulseHalo 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-}
-
-.animate-rise-reveal {
-  animation: riseReveal 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.animate-morph-blob {
-  animation: morphBlob 10s ease-in-out infinite;
-}
-
-/* Glossy light-mode button shimmer */
-.btn-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-.btn-shimmer::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 45%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.42),
-    transparent
-  );
-  transform: translateX(-140%) skewX(-20deg);
-  transition: none;
-  pointer-events: none;
-}
-.btn-shimmer:hover::after {
-  animation: shimmerSweep 0.85s ease-out;
-}
-
-/* Interactive 3D hover lift */
-.card-3d-hover {
-  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.3s ease;
-  transform-style: preserve-3d;
-}
-.card-3d-hover:hover {
-  transform: translate3d(0, -8px, 16px) rotateX(2.5deg) rotateY(-2deg);
-  box-shadow: 0 24px 48px -18px rgba(190, 64, 98, 0.18),
-    0 12px 24px -12px rgba(24, 16, 18, 0.08);
-}
-
-/* Soft light-luxury glass surface */
-.glass-light {
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-}
-
-/* Subtle luxury dot-grid backdrop */
-.bg-luxury-grid {
-  background-image: radial-gradient(rgba(180, 72, 100, 0.11) 1px, transparent 1px);
-  background-size: 24px 24px;
+.animate-hero-reveal {
+  animation: heroImageReveal 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-float-3d,
-  .animate-float-orb,
-  .animate-float-orb-reverse,
-  .animate-marquee,
-  .animate-spin-orbital,
-  .animate-pulse-halo,
-  .animate-rise-reveal,
-  .animate-morph-blob {
+  .animate-hero-reveal {
     animation: none !important;
   }
 }

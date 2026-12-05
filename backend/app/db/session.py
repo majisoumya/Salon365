@@ -28,7 +28,7 @@ def get_engine() -> AsyncEngine:
         elif db_url.startswith("postgres://"):
             db_url = db_url.replace("postgres://", "postgresql+asyncpg://", 1)
 
-        connect_args = {}
+        connect_args: dict = {"timeout": 10}
         # In Supabase transaction pooler (port 6543) or Supavisor, prepared statements must be disabled
         if ":6543" in db_url or "pooler.supabase.com" in db_url:
             connect_args["statement_cache_size"] = 0
@@ -38,6 +38,7 @@ def get_engine() -> AsyncEngine:
             db_url,
             pool_size=max(settings.DATABASE_POOL_SIZE, 15),
             max_overflow=max(settings.DATABASE_MAX_OVERFLOW, 15),
+            pool_pre_ping=True,
             pool_recycle=300,
             pool_timeout=30,
             echo=(settings.APP_ENV == "development" and False),

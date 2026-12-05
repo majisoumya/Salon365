@@ -5,9 +5,13 @@ slow-changing reference data (public branches, catalog, staff lists, settings,
 staff RBAC profiles, and short-lived dashboard counters).
 """
 
+import logging
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 
 class TTLCache:
@@ -23,9 +27,15 @@ class TTLCache:
             return False, None
         expires_at, value = entry
         if time.monotonic() >= expires_at:
-            self._store.pop(key, None)
             return False, None
         return True, value
+
+    def get_stale(self, key: str) -> Tuple[bool, Any]:
+        """Returns cached value even if expired, for transient DB/DNS fallback."""
+        entry = self._store.get(key)
+        if entry is None:
+            return False, None
+        return True, entry[1]
 
     def set(self, key: str, value: Any, ttl_seconds: float) -> Any:
         if ttl_seconds <= 0:
@@ -81,9 +91,16 @@ async def cached_fetch(
     hit, val = app_cache.get(key)
     if hit:
         return val
-    val = await loader()
-    app_cache.set(key, val, ttl_seconds=ttl_seconds)
-    return val
+    try:
+        val = await loader()
+        app_cache.set(key, val, ttl_seconds=ttl_seconds)
+        return val
+    except (OSError, SQLAlchemyError) as exc:
+        stale_hit, stale_val = app_cache.get_stale(key)
+        if stale_hit:
+            logger.warning("Serving stale cache for %s due to transient DB error: %s", key, exc)
+            return stale_val
+        raise
 
 
 async def commit_and_invalidate(db: Any, *prefixes: str) -> None:

@@ -1,15 +1,21 @@
 """FastAPI Application Factory for Salon360."""
 
+import logging
 import os
+import socket
 import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 from starlette.middleware.base import BaseHTTPMiddleware
+
+logger = logging.getLogger(__name__)
 
 from app.api.v1.health import router as root_health_router
 from app.api.v1.router import api_v1_router
@@ -29,7 +35,21 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
 
         start_time = time.time()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except (socket.gaierror, OperationalError, OSError) as exc:
+            logger.error("Database/network connectivity error on %s: %s", request.url.path, exc)
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "error": {
+                        "code": "DATABASE_UNAVAILABLE",
+                        "message": "Unable to reach the database server. Please check internet/DNS connectivity and retry.",
+                        "request_id": request_id,
+                    }
+                },
+                headers={header_name: request_id},
+            )
         process_time = time.time() - start_time
 
         response.headers[header_name] = request_id

@@ -3,84 +3,52 @@
 @tailwind utilities;
 
 :root {
-  --background: 30 20% 98%;
-  --foreground: 20 14% 12%;
+  color-scheme: light;
+  --background: 36 33% 98%;
+  --foreground: 20 20% 12%;
 
   --card: 0 0% 100%;
-  --card-foreground: 20 14% 12%;
+  --card-foreground: 20 20% 12%;
 
-  --primary: 340 75% 55%;
+  --primary: 342 75% 52%;
   --primary-foreground: 0 0% 100%;
-  --primary-hover: 340 75% 48%;
+  --primary-hover: 342 75% 45%;
 
-  --secondary: 30 15% 94%;
-  --secondary-foreground: 20 14% 18%;
+  --secondary: 34 25% 94%;
+  --secondary-foreground: 20 18% 18%;
 
-  --muted: 30 10% 92%;
-  --muted-foreground: 20 6% 45%;
+  --muted: 34 18% 93%;
+  --muted-foreground: 20 10% 42%;
 
-  --accent: 340 60% 95%;
-  --accent-foreground: 340 75% 45%;
+  --accent: 342 70% 95%;
+  --accent-foreground: 342 75% 42%;
 
-  --destructive: 0 84% 60%;
+  --destructive: 0 84% 58%;
   --destructive-foreground: 0 0% 100%;
 
-  --success: 152 69% 40%;
+  --success: 152 69% 38%;
   --success-foreground: 0 0% 100%;
 
-  --warning: 38 92% 50%;
+  --warning: 38 92% 48%;
   --warning-foreground: 0 0% 100%;
 
-  --border: 30 12% 88%;
-  --input: 30 12% 88%;
-  --ring: 340 75% 55%;
+  --border: 32 18% 89%;
+  --input: 32 18% 89%;
+  --ring: 342 75% 52%;
 
-  --radius: 0.75rem;
+  --radius: 0.85rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: 20 14% 8%;
-    --foreground: 30 20% 96%;
-
-    --card: 20 12% 12%;
-    --card-foreground: 30 20% 96%;
-
-    --primary: 340 75% 60%;
-    --primary-foreground: 0 0% 100%;
-    --primary-hover: 340 75% 66%;
-
-    --secondary: 20 10% 16%;
-    --secondary-foreground: 30 20% 90%;
-
-    --muted: 20 10% 18%;
-    --muted-foreground: 30 10% 65%;
-
-    --accent: 340 40% 20%;
-    --accent-foreground: 340 75% 75%;
-
-    --destructive: 0 72% 51%;
-    --destructive-foreground: 0 0% 100%;
-
-    --success: 152 69% 45%;
-    --success-foreground: 0 0% 100%;
-
-    --warning: 38 92% 55%;
-    --warning-foreground: 0 0% 100%;
-
-    --border: 20 10% 20%;
-    --input: 20 10% 20%;
-    --ring: 340 75% 60%;
-  }
-}
-
+html,
 body {
+  color-scheme: light;
   color: hsl(var(--foreground));
-  background: hsl(var(--background));
+  background: #fcf9f5;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
 }
 
 /* Custom scrollbars */
@@ -111,4 +79,228 @@ body {
 .font-editorial {
   font-family: Georgia, "Palatino Linotype", "Book Antiqua", Palatino, serif;
   letter-spacing: -0.02em;
+}
+
+/* ==========================================================================
+   3D Perspective & Extreme Motion Utilities (Light Luxury Salon Theme)
+   ========================================================================== */
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+}
+
+.translate-z-20 {
+  transform: translateZ(20px);
+}
+
+.translate-z-40 {
+  transform: translateZ(40px);
+}
+
+@keyframes float3d {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg);
+  }
+  25% {
+    transform: translate3d(0, -8px, 12px) rotateX(2deg) rotateY(-2deg);
+  }
+  50% {
+    transform: translate3d(0, -14px, 18px) rotateX(-1deg) rotateY(2.5deg);
+  }
+  75% {
+    transform: translate3d(0, -6px, 8px) rotateX(1.5deg) rotateY(1deg);
+  }
+}
+
+@keyframes floatOrb {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -22px, 0) scale(1.06);
+  }
+}
+
+@keyframes floatOrbReverse {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-20px, 16px, 0) scale(0.95);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+@keyframes marqueeScroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes spinOrbital {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulseHalo {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+@keyframes riseReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes morphBlob {
+  0%, 100% {
+    border-radius: 60% 40% 55% 45% / 55% 45% 55% 45%;
+  }
+  33% {
+    border-radius: 45% 55% 40% 60% / 60% 35% 65% 40%;
+  }
+  66% {
+    border-radius: 55% 45% 60% 40% / 40% 60% 40% 60%;
+  }
+}
+
+.animate-float-3d {
+  animation: float3d 7s ease-in-out infinite;
+}
+
+.animate-float-orb {
+  animation: floatOrb 11s ease-in-out infinite;
+}
+
+.animate-float-orb-reverse {
+  animation: floatOrbReverse 13s ease-in-out infinite;
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marqueeScroll 28s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+.animate-spin-orbital {
+  animation: spinOrbital 24s linear infinite;
+}
+
+.animate-pulse-halo {
+  animation: pulseHalo 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-rise-reveal {
+  animation: riseReveal 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-morph-blob {
+  animation: morphBlob 10s ease-in-out infinite;
+}
+
+/* Glossy light-mode button shimmer */
+.btn-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.btn-shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 45%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.42),
+    transparent
+  );
+  transform: translateX(-140%) skewX(-20deg);
+  transition: none;
+  pointer-events: none;
+}
+.btn-shimmer:hover::after {
+  animation: shimmerSweep 0.85s ease-out;
+}
+
+/* Interactive 3D hover lift */
+.card-3d-hover {
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.3s ease;
+  transform-style: preserve-3d;
+}
+.card-3d-hover:hover {
+  transform: translate3d(0, -8px, 16px) rotateX(2.5deg) rotateY(-2deg);
+  box-shadow: 0 24px 48px -18px rgba(190, 64, 98, 0.18),
+    0 12px 24px -12px rgba(24, 16, 18, 0.08);
+}
+
+/* Soft light-luxury glass surface */
+.glass-light {
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+/* Subtle luxury dot-grid backdrop */
+.bg-luxury-grid {
+  background-image: radial-gradient(rgba(180, 72, 100, 0.11) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-3d,
+  .animate-float-orb,
+  .animate-float-orb-reverse,
+  .animate-marquee,
+  .animate-spin-orbital,
+  .animate-pulse-halo,
+  .animate-rise-reveal,
+  .animate-morph-blob {
+    animation: none !important;
+  }
 }

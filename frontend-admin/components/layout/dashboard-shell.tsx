@@ -1,13 +1,16 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/lib/branch-context";
 import { useToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { prefetchSectionData } from "@/lib/admin-cache";
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 import {
   LayoutDashboard,
   Calendar,
@@ -148,12 +151,33 @@ const NAV_ITEMS: NavItem[] = [
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, logout, hasPermission, isOwner } = useAuth();
+  const router = useRouter();
+  const { user, token, logout, hasPermission, isOwner } = useAuth();
   const { branches, activeBranch, setActiveBranchId, isLoadingBranches } = useBranch();
   const { showToast } = useToast();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  const handlePrefetch = useCallback(
+    (href: string) => {
+      router.prefetch(href);
+      prefetchSectionData(href, API_BASE_URL, token, activeBranch?.id);
+    },
+    [router, token, activeBranch?.id]
+  );
+
+  // Pre-warm top operational sections gently after initial dashboard load
+  useEffect(() => {
+    if (!token || !activeBranch?.id) return;
+    const timer = setTimeout(() => {
+      ["/appointments", "/customers", "/services", "/staff"].forEach((href) => {
+        router.prefetch(href);
+        prefetchSectionData(href, API_BASE_URL, token, activeBranch.id);
+      });
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [token, activeBranch?.id, router]);
 
   // Auto close mobile drawer on route change
   useEffect(() => {
@@ -287,6 +311,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
+                onMouseEnter={() => handlePrefetch(item.href)}
+                onFocus={() => handlePrefetch(item.href)}
                 className={cn(
                   "flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all",
                   isActive

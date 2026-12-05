@@ -18,11 +18,12 @@ interface CachedHttpEntry {
   bodyText: string;
 }
 
-const ADMIN_CACHE_TTL_MS = 20_000;
+const ADMIN_CACHE_TTL_MS = 45_000;
 const MAX_CACHE_ENTRIES = 250;
 
 const responseCache = new Map<string, CachedHttpEntry>();
 const inFlightRequests = new Map<string, Promise<CachedHttpEntry>>();
+const prefetchedSectionsAt = new Map<string, number>();
 
 const EXCLUDED_GET_FRAGMENTS = [
   "/auth/",
@@ -46,6 +47,133 @@ let installedRefCount = 0;
 
 export function clearAdminCache(): void {
   responseCache.clear();
+  prefetchedSectionsAt.clear();
+}
+
+export function prefetchSectionData(
+  href: string,
+  apiBaseUrl: string,
+  token: string | null,
+  branchId?: string | null
+): void {
+  if (typeof window === "undefined" || !token) return;
+  const bid = branchId || "";
+  const dedupeKey = `${bid}::${href}`;
+  const lastAt = prefetchedSectionsAt.get(dedupeKey) || 0;
+  if (Date.now() - lastAt < 15_000) return;
+  prefetchedSectionsAt.set(dedupeKey, Date.now());
+
+  const base = apiBaseUrl.replace(/\/+$/, "");
+  const urls: string[] = [];
+
+  switch (href) {
+    case "/dashboard":
+      urls.push(`${base}/dashboard/summary${bid ? `?branch_id=${bid}` : ""}`);
+      break;
+    case "/branches":
+      if (bid) {
+        urls.push(`${base}/branches/${bid}/settings`, `${base}/cancellations/policy?branch_id=${bid}`);
+      }
+      break;
+    case "/appointments":
+      if (bid) {
+        urls.push(
+          `${base}/branches/${bid}/staff`,
+          `${base}/branches/${bid}/services`,
+          `${base}/customers?limit=100`,
+          `${base}/appointments?branch_id=${bid}&limit=150`
+        );
+      }
+      break;
+    case "/customers":
+      urls.push(`${base}/customers?limit=100`, `${base}/staff?limit=100`);
+      break;
+    case "/services":
+      urls.push(
+        `${base}/service-categories`,
+        `${base}/services`,
+        ...(bid ? [`${base}/branches/${bid}/services`, `${base}/pricing/rules?branch_id=${bid}`] : [`${base}/pricing/rules`])
+      );
+      break;
+    case "/staff":
+      if (bid) {
+        urls.push(`${base}/branches/${bid}/staff`, `${base}/branches/${bid}/services`);
+      }
+      break;
+    case "/commissions":
+      urls.push(
+        `${base}/commission-rules${bid ? `?branch_id=${bid}&include_inactive=true` : "?include_inactive=true"}`,
+        `${base}/commissions${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/commissions/summary${bid ? `?branch_id=${bid}` : ""}`
+      );
+      if (bid) urls.push(`${base}/branches/${bid}/staff`, `${base}/services`);
+      break;
+    case "/payments":
+      if (bid) urls.push(`${base}/payments?branch_id=${bid}&limit=100`);
+      break;
+    case "/wallets":
+      urls.push(
+        `${base}/wallets/liability?expiring_within_days=14`,
+        `${base}/cancellations/history${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/customers?limit=100`
+      );
+      break;
+    case "/inventory":
+      if (bid) {
+        urls.push(
+          `${base}/branches/${bid}/products`,
+          `${base}/branches/${bid}/inventory/alerts?include_resolved=true`,
+          `${base}/branches/${bid}/services`
+        );
+      }
+      break;
+    case "/marketing":
+      urls.push(
+        `${base}/marketing/retention-rules${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/marketing/segments${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/marketing/campaigns${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/marketing/pricing-rules${bid ? `?branch_id=${bid}` : ""}`
+      );
+      break;
+    case "/inbox":
+      if (bid) {
+        urls.push(
+          `${base}/whatsapp/status`,
+          `${base}/branches/${bid}/conversations?limit=50`,
+          `${base}/notifications?branch_id=${bid}&limit=60`
+        );
+      }
+      break;
+    case "/loyalty":
+      urls.push(
+        `${base}/loyalty/settings${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/membership-plans?include_inactive=true`,
+        `${base}/package-plans?include_inactive=true`,
+        `${base}/referrals`,
+        `${base}/customers?limit=30`
+      );
+      break;
+    case "/reports":
+      urls.push(
+        `${base}/reports/overview${bid ? `?branch_id=${bid}` : ""}`,
+        `${base}/reports/wallet-liability${bid ? `?branch_id=${bid}` : ""}`
+      );
+      break;
+    case "/roles":
+      urls.push(`${base}/roles`, `${base}/permissions`, `${base}/users`);
+      break;
+    default:
+      break;
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    ...(bid ? { "X-Branch-ID": bid } : {}),
+  };
+
+  urls.forEach((url) => {
+    window.fetch(url, { headers }).catch(() => {});
+  });
 }
 
 function pruneIfNeeded(): void {

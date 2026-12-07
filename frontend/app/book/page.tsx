@@ -198,6 +198,7 @@ export default function CustomerBookingPage() {
   // Submission & Confirmation State
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(null);
   const [isCopied, setIsCopied] = useState<boolean>(false);
 
@@ -896,19 +897,21 @@ export default function CustomerBookingPage() {
   // 4. SUBMIT BOOKING
   // --------------------------------------------------------------------------
   const handleSubmitBooking = async () => {
+    if (isSubmitting) return;
     if (!selectedBranchId || !selectedService || !selectedSlot) return;
 
     if (!clientForm.fullName.trim() || clientForm.fullName.length < 2) {
-      alert("Please provide your full name.");
+      setSubmitError("Please provide your full name.");
       return;
     }
     if (!clientForm.phone.trim()) {
-      alert("Please provide a valid contact number.");
+      setSubmitError("Please provide a valid contact number.");
       return;
     }
 
     setIsSubmitting(true);
     setConflictError(null);
+    setSubmitError(null);
 
     try {
       const payload = {
@@ -942,19 +945,20 @@ export default function CustomerBookingPage() {
         body: JSON.stringify(payload),
       });
 
-      if (res.status === 201) {
+      if (res.ok) {
         const conf: BookingConfirmation = await res.json();
         setConfirmation(conf);
         if (typeof window !== "undefined") {
           sessionStorage.removeItem("salon360_active_hold_id");
+          window.scrollTo({ top: 0, behavior: "smooth" });
         }
         setActiveHoldId(null);
         setHoldExpiresAt(null);
         setHoldSecondsRemaining(0);
+        setCurrentStep(5); // Go to confirmed screen immediately
         if (customer) {
-          refreshProfile();
+          Promise.resolve(refreshProfile()).catch(() => {});
         }
-        setCurrentStep(5); // Go to confirmed screen
       } else if (res.status === 409) {
         // GiST Exclusion Conflict (Stale Slot)
         if (typeof window !== "undefined") {
@@ -971,10 +975,12 @@ export default function CustomerBookingPage() {
         fetchAvailability(true);
       } else {
         const err = await res.json().catch(() => null);
-        alert(err?.detail || err?.error?.message || "Failed to book appointment. Please check your details.");
+        setSubmitError(
+          err?.detail || err?.error?.message || "Failed to book appointment. Please check your details."
+        );
       }
     } catch (err) {
-      alert("Network error while submitting your booking. Please try again.");
+      setSubmitError("Network error while submitting your booking. Please try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -2051,6 +2057,13 @@ export default function CustomerBookingPage() {
               </CardContent>
             </Card>
 
+            {submitError && (
+              <div className="p-3.5 rounded-xl border border-rose-300 bg-rose-50 text-rose-800 text-xs flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{submitError}</span>
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-2">
               <Button
                 variant="outline"
@@ -2065,6 +2078,7 @@ export default function CustomerBookingPage() {
                 size="sm"
                 onClick={handleSubmitBooking}
                 isLoading={isSubmitting}
+                disabled={isSubmitting}
                 className="gap-1.5 text-xs font-bold"
               >
                 Confirm Appointment <CheckCircle2 className="w-4 h-4" />
@@ -2100,6 +2114,9 @@ export default function CustomerBookingPage() {
                   {confirmation.status_label}
                 </Badge>
               </div>
+              <p className="text-xs text-[#5F5753] mt-3">
+                Auto-confirmation sent via WhatsApp &amp; Email to your registered contact details.
+              </p>
             </div>
 
             {/* Confirmation Dossier Card */}

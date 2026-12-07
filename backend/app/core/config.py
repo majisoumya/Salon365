@@ -56,6 +56,7 @@ class Settings(BaseSettings):
 
     # WhatsApp Cloud API
     WHATSAPP_PROVIDER: str = Field(default="fake")
+    WHATSAPP_COMPANY_PHONE: str = Field(default="8670430881")
     WHATSAPP_API_VERSION: str = Field(default="v21.0")
     WHATSAPP_ACCESS_TOKEN: str = Field(default="")
     WHATSAPP_PHONE_NUMBER_ID: str = Field(default="")
@@ -81,7 +82,8 @@ class Settings(BaseSettings):
     SMTP_USERNAME: str = Field(default="")
     SMTP_PASSWORD: str = Field(default="")
     SMTP_USE_TLS: bool = Field(default=True)
-    EMAIL_FROM: str = Field(default="Salon360 Notifications <no-reply@salon360.example.com>")
+    COMPANY_EMAIL: str = Field(default="lucifer404mental@gmail.com")
+    EMAIL_FROM: str = Field(default="Salon360 <lucifer404mental@gmail.com>")
 
     # Observability
     LOG_LEVEL: str = Field(default="INFO")

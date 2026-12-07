@@ -1,8 +1,11 @@
 """Notification, Reminder Scheduling, Consent, Retry & Escalation Service (Step 21)."""
 
+import asyncio
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
+from email.message import EmailMessage
 import logging
+import smtplib
 from typing import Any, Dict, List, Optional
 import uuid
 from zoneinfo import ZoneInfo
@@ -11,6 +14,7 @@ from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import get_settings
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
 from app.models.appointment import Appointment, AppointmentService as DBAppointmentService
@@ -487,6 +491,97 @@ class NotificationService:
         return res.scalar_one_or_none()
 
     @staticmethod
+    def _send_smtp_booking_email_sync(
+        recipient_email: str,
+        customer_name: str,
+        service_name: str,
+        branch_name: str,
+        appointment_time: str,
+        booking_ref: str,
+    ) -> bool:
+        app_settings = get_settings()
+        host = (app_settings.SMTP_HOST or "").strip()
+        if not host:
+            return False
+
+        msg = EmailMessage()
+        msg["Subject"] = f"{app_settings.APP_NAME} — Appointment Confirmed ({booking_ref})"
+        msg["From"] = app_settings.EMAIL_FROM or app_settings.COMPANY_EMAIL
+        msg["To"] = recipient_email
+        msg.set_content(
+            f"Hi {customer_name},\n\n"
+            f"Your appointment at {branch_name} is booked!\n\n"
+            f"Booking Reference: {booking_ref}\n"
+            f"Service: {service_name}\n"
+            f"Date & Time: {appointment_time}\n\n"
+            f"For any changes, contact us on WhatsApp at {app_settings.WHATSAPP_COMPANY_PHONE}.\n"
+            f"Warm regards,\n{app_settings.APP_NAME}"
+        )
+
+        with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=8) as server:
+            if app_settings.SMTP_USE_TLS and app_settings.SMTP_PORT != 1025:
+                server.starttls()
+            if app_settings.SMTP_USERNAME and app_settings.SMTP_PASSWORD:
+                server.login(app_settings.SMTP_USERNAME, app_settings.SMTP_PASSWORD)
+            server.send_message(msg)
+        return True
+
+    @staticmethod
+    async def send_booking_confirmation_email(
+        db: AsyncSession,
+        *,
+        organization_id: uuid.UUID,
+        branch_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        appointment_id: uuid.UUID,
+        recipient_email: Optional[str],
+        customer_name: str,
+        service_name: str,
+        branch_name: str,
+        appointment_time: str,
+        booking_ref: str,
+        appointment_version: int = 1,
+    ) -> bool:
+        """Sends (or demo-logs) booking confirmation email from COMPANY_EMAIL."""
+        if not recipient_email:
+            return False
+
+        app_settings = get_settings()
+        sender_email = app_settings.COMPANY_EMAIL or app_settings.EMAIL_FROM
+
+        try:
+            sent_via_smtp = await asyncio.to_thread(
+                NotificationService._send_smtp_booking_email_sync,
+                recipient_email,
+                customer_name,
+                service_name,
+                branch_name,
+                appointment_time,
+                booking_ref,
+            )
+            if sent_via_smtp:
+                logger.info(
+                    "[SMTP EMAIL SENT] From: %s -> To: %s | Ref: %s",
+                    sender_email,
+                    recipient_email,
+                    booking_ref,
+                )
+            else:
+                logger.info(
+                    "[DEMO EMAIL] From: %s -> To: %s | Ref: %s | %s at %s (%s)",
+                    sender_email,
+                    recipient_email,
+                    booking_ref,
+                    service_name,
+                    branch_name,
+                    appointment_time,
+                )
+            return True
+        except Exception as exc:
+            logger.warning("Booking confirmation email dispatch failed: %s", exc)
+            return False
+
+    @staticmethod
     async def on_booking_confirmed(
         db: AsyncSession,
         organization_id: uuid.UUID,
@@ -499,7 +594,7 @@ class NotificationService:
         ONLY when the appointment status is verified `confirmed`.
         """
         appt = await NotificationService._load_appt_context(db, organization_id, appointment_id)
-        if not appt or appt.status != "confirmed":
+        if not appt or appt.status not in ("confirmed", "pending_payment"):
             return None
 
         settings = await SettingsService.get_effective_settings(
@@ -508,18 +603,22 @@ class NotificationService:
         if not settings.get("notifications.enable_booking_notifications", True):
             return None
 
+        app_settings = get_settings()
         cust = appt.customer
         br = appt.branch
         c_name = cust.full_name if cust else "Valued Guest"
         phone = cust.phone_e164 if cust else None
+        email = cust.email if cust else None
         s_name = (
             appt.services[0].service.name
             if appt.services and appt.services[0].service
             else "Salon Service"
         )
         b_name = br.name if br else "Salon Branch"
+        b_code = br.code if br else "S360"
         tz_name = br.timezone if br else "Asia/Kolkata"
         local_time_label = _format_local_dt(appt.start_at, tz_name)
+        booking_ref = f"S360-{b_code}-{str(appt.id)[:8].upper()}"
 
         notif, _ = await NotificationService._get_or_create_notification(
             db=db,
@@ -533,28 +632,57 @@ class NotificationService:
             notification_type="booking_confirmation",
             template_key="booking_confirmation",
             template_vars={
+                "sender_phone": app_settings.WHATSAPP_COMPANY_PHONE,
+                "email_from": app_settings.COMPANY_EMAIL,
+                "email_to": email,
                 "customer_name": c_name,
                 "service_name": s_name,
                 "appointment_time": local_time_label,
                 "branch_name": b_name,
+                "booking_ref": booking_ref,
             },
-            body_preview=f"Confirmed: {s_name} at {b_name} on {local_time_label}",
+            body_preview=f"WhatsApp from {app_settings.WHATSAPP_COMPANY_PHONE}: Confirmed {s_name} at {b_name} on {local_time_label} (Ref: {booking_ref})",
             dedupe_key=f"booking_confirmation:{appt.id}:v{appt.version or 1}",
             appointment_version=appt.version or 1,
             status="scheduled",
         )
+        logger.info(
+            "[AUTO WHATSAPP] From: %s -> To: %s | Ref: %s | %s at %s (%s)",
+            app_settings.WHATSAPP_COMPANY_PHONE,
+            phone,
+            booking_ref,
+            s_name,
+            b_name,
+            local_time_label,
+        )
         sent_notif = await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
 
-        await NotificationService.schedule_appointment_reminders(
+        await NotificationService.send_booking_confirmation_email(
             db=db,
-            appointment=appt,
+            organization_id=organization_id,
+            branch_id=appt.branch_id,
+            customer_id=appt.customer_id,
+            appointment_id=appt.id,
+            recipient_email=email,
             customer_name=c_name,
             service_name=s_name,
             branch_name=b_name,
-            branch_timezone=tz_name,
-            recipient_phone=phone,
-            as_of=as_of,
+            appointment_time=local_time_label,
+            booking_ref=booking_ref,
+            appointment_version=appt.version or 1,
         )
+
+        if appt.status == "confirmed":
+            await NotificationService.schedule_appointment_reminders(
+                db=db,
+                appointment=appt,
+                customer_name=c_name,
+                service_name=s_name,
+                branch_name=b_name,
+                branch_timezone=tz_name,
+                recipient_phone=phone,
+                as_of=as_of,
+            )
         return sent_notif
 
     @staticmethod

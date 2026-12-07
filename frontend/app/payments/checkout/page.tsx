@@ -261,6 +261,12 @@ function CheckoutStatusContent() {
                     Refresh Status from Gateway
                   </Button>
                   <Link
+                    href="/account"
+                    className="w-full inline-flex items-center justify-center py-2 text-xs font-semibold text-primary hover:underline gap-1"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" /> View My Booked Appointments
+                  </Link>
+                  <Link
                     href="/book"
                     className="w-full inline-flex items-center justify-center py-2 text-xs font-semibold text-muted-foreground hover:text-foreground gap-1"
                   >

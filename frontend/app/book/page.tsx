@@ -2115,7 +2115,7 @@ export default function CustomerBookingPage() {
                 </Badge>
               </div>
               <p className="text-xs text-[#5F5753] mt-3">
-                Auto-confirmation sent via WhatsApp &amp; Email to your registered contact details.
+                Confirmation queued via Salon360 (WhatsApp: 8670430881 &bull; Email: lucifer404mental@gmail.com).
               </p>
             </div>
 

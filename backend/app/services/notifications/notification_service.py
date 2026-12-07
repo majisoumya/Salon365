@@ -4,9 +4,11 @@ import asyncio
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from email.message import EmailMessage
+import html
 import logging
 import smtplib
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -482,6 +484,7 @@ class NotificationService:
                 selectinload(Appointment.customer),
                 selectinload(Appointment.branch),
                 selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
             )
             .where(
                 Appointment.id == appointment_id,
@@ -491,34 +494,174 @@ class NotificationService:
         return res.scalar_one_or_none()
 
     @staticmethod
+    def _build_ics_content(
+        summary: str,
+        description: str,
+        location: str,
+        start_dt: datetime,
+        end_dt: datetime,
+        uid: str,
+    ) -> str:
+        def _fmt(dt_val: datetime) -> str:
+            return dt_val.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+        now_str = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        safe_desc = description.replace("\n", "\\n")
+        return "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "PRODID:-//Salon360//Booking Engine//EN",
+                "CALSCALE:GREGORIAN",
+                "METHOD:PUBLISH",
+                "BEGIN:VEVENT",
+                f"UID:{uid}@salon360",
+                f"DTSTAMP:{now_str}",
+                f"DTSTART:{_fmt(start_dt)}",
+                f"DTEND:{_fmt(end_dt)}",
+                f"SUMMARY:{summary}",
+                f"DESCRIPTION:{safe_desc}",
+                f"LOCATION:{location}",
+                "STATUS:CONFIRMED",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        )
+
+    @staticmethod
     def _send_smtp_booking_email_sync(
         recipient_email: str,
         customer_name: str,
         service_name: str,
+        stylist_name: str,
         branch_name: str,
+        branch_address: str,
+        branch_phone: str,
         appointment_time: str,
+        duration_min: int,
         booking_ref: str,
+        status_label: str,
+        subtotal: str,
+        discount_total: str,
+        wallet_applied: str,
+        grand_total: str,
+        balance_due: str,
+        appointment_id: str,
+        start_at: datetime,
+        end_at: datetime,
     ) -> bool:
         app_settings = get_settings()
         host = (app_settings.SMTP_HOST or "").strip()
         if not host:
             return False
 
+        store_phone = branch_phone or app_settings.WHATSAPP_COMPANY_PHONE
+        gcal_dates = f"{start_at.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}/{end_at.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+        gcal_url = "https://calendar.google.com/calendar/render?" + urlencode(
+            {
+                "action": "TEMPLATE",
+                "text": f"{service_name} at {branch_name}",
+                "dates": gcal_dates,
+                "details": f"Booking Ref: {booking_ref}\nStylist: {stylist_name}\nStore Phone: {store_phone}",
+                "location": f"{branch_name}, {branch_address}",
+            }
+        )
+        ics_download_url = f"{app_settings.API_BASE_URL.rstrip('/')}/api/v1/public/bookings/{appointment_id}/calendar.ics"
+        portal_url = f"{app_settings.APP_BASE_URL.rstrip('/')}/account"
+
+        ics_bytes = NotificationService._build_ics_content(
+            summary=f"{service_name} at {branch_name}",
+            description=f"Ref: {booking_ref}\nStylist: {stylist_name}\nStore Phone: {store_phone}",
+            location=f"{branch_name}, {branch_address}",
+            start_dt=start_at,
+            end_dt=end_at,
+            uid=appointment_id,
+        ).encode("utf-8")
+
+        plain_text = (
+            f"Hi {customer_name},\n\n"
+            f"Your appointment at {branch_name} is {status_label}!\n\n"
+            f"Booking Reference: {booking_ref}\n"
+            f"Service: {service_name} ({duration_min} mins)\n"
+            f"Stylist: {stylist_name}\n"
+            f"Date & Time: {appointment_time}\n"
+            f"Studio: {branch_name}, {branch_address}\n"
+            f"Store Phone: {store_phone}\n\n"
+            f"--- Receipt Summary ---\n"
+            f"Subtotal: INR {subtotal}\n"
+            f"Discount: -INR {discount_total}\n"
+            f"Wallet Applied: -INR {wallet_applied}\n"
+            f"Total: INR {grand_total}\n"
+            f"Balance Due at Salon: INR {balance_due}\n\n"
+            f"Add to Google Calendar: {gcal_url}\n"
+            f"Download Calendar (.ics): {ics_download_url}\n"
+            f"View & Download Receipt: {portal_url}\n\n"
+            f"Warm regards,\n{app_settings.APP_NAME}"
+        )
+
+        esc = html.escape
+        html_body = f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:24px;background:#FAF7F2;font-family:Arial,Helvetica,sans-serif;color:#231F20;">
+  <div style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #E8DFD5;border-radius:8px;overflow:hidden;">
+    <div style="background:#DFC5C0;padding:20px 24px;text-align:center;">
+      <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#4C3B38;">{esc(app_settings.APP_NAME)}</p>
+      <h1 style="margin:6px 0 0;font-family:Georgia,serif;font-size:26px;font-weight:600;color:#231F20;">{esc(status_label)}</h1>
+      <p style="margin:6px 0 0;font-size:13px;color:#3B2D2B;">Booking Ref: <strong>{esc(booking_ref)}</strong></p>
+    </div>
+
+    <div style="padding:24px;">
+      <p style="margin:0 0 16px;font-size:14px;">Hi <strong>{esc(customer_name)}</strong>, thank you for booking with us. Here are your appointment details and receipt:</p>
+
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:20px;background:#FAF7F2;border:1px solid #E8DFD5;">
+        <tr><td style="padding:10px 14px;color:#6E6560;">Treatment</td><td style="padding:10px 14px;font-weight:600;text-align:right;">{esc(service_name)} ({duration_min} mins)</td></tr>
+        <tr><td style="padding:10px 14px;color:#6E6560;border-top:1px solid #E8DFD5;">Stylist</td><td style="padding:10px 14px;font-weight:600;text-align:right;border-top:1px solid #E8DFD5;">{esc(stylist_name)}</td></tr>
+        <tr><td style="padding:10px 14px;color:#6E6560;border-top:1px solid #E8DFD5;">Date &amp; Time</td><td style="padding:10px 14px;font-weight:600;text-align:right;border-top:1px solid #E8DFD5;">{esc(appointment_time)}</td></tr>
+        <tr><td style="padding:10px 14px;color:#6E6560;border-top:1px solid #E8DFD5;">Studio</td><td style="padding:10px 14px;text-align:right;border-top:1px solid #E8DFD5;"><strong>{esc(branch_name)}</strong><br/><span style="font-size:12px;color:#5F5753;">{esc(branch_address)}</span></td></tr>
+        <tr><td style="padding:10px 14px;color:#6E6560;border-top:1px solid #E8DFD5;">Store Phone</td><td style="padding:10px 14px;font-weight:600;text-align:right;border-top:1px solid #E8DFD5;"><a href="tel:{esc(store_phone)}" style="color:#B87C76;text-decoration:none;">{esc(store_phone)}</a></td></tr>
+      </table>
+
+      <h3 style="margin:0 0 10px;font-family:Georgia,serif;font-size:18px;color:#231F20;">Receipt Summary</h3>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:22px;border:1px solid #E8DFD5;">
+        <tr><td style="padding:8px 14px;color:#6E6560;">Subtotal</td><td style="padding:8px 14px;text-align:right;">₹{esc(subtotal)}</td></tr>
+        <tr><td style="padding:8px 14px;color:#6E6560;border-top:1px solid #E8DFD5;">Discount</td><td style="padding:8px 14px;text-align:right;color:#15803D;">-₹{esc(discount_total)}</td></tr>
+        <tr><td style="padding:8px 14px;color:#6E6560;border-top:1px solid #E8DFD5;">Wallet Applied</td><td style="padding:8px 14px;text-align:right;color:#15803D;">-₹{esc(wallet_applied)}</td></tr>
+        <tr><td style="padding:10px 14px;font-weight:700;border-top:1px solid #E8DFD5;">Total</td><td style="padding:10px 14px;font-weight:700;text-align:right;border-top:1px solid #E8DFD5;">₹{esc(grand_total)}</td></tr>
+        <tr><td style="padding:10px 14px;font-weight:700;background:#FDF1EC;border-top:1px solid #EED6CC;">Balance Due at Salon</td><td style="padding:10px 14px;font-weight:700;text-align:right;background:#FDF1EC;border-top:1px solid #EED6CC;">₹{esc(balance_due)}</td></tr>
+      </table>
+
+      <div style="text-align:center;margin:20px 0;">
+        <a href="{esc(gcal_url)}" style="display:inline-block;margin:4px 6px;padding:11px 18px;background:#231F20;color:#FFFFFF;text-decoration:none;font-size:12px;font-weight:600;border-radius:4px;">+ Add to Google Calendar</a>
+        <a href="{esc(portal_url)}" style="display:inline-block;margin:4px 6px;padding:11px 18px;background:#DFC5C0;color:#231F20;text-decoration:none;font-size:12px;font-weight:600;border-radius:4px;">View Booking &amp; Receipt</a>
+      </div>
+      <p style="margin:12px 0 0;font-size:11px;color:#7A6F6A;text-align:center;">
+        Attached: Calendar invite (<code>.ics</code>) and downloadable HTML receipt. Need help? Call {esc(store_phone)}.
+      </p>
+    </div>
+  </div>
+</body>
+</html>"""
+
         msg = EmailMessage()
         msg["Subject"] = f"{app_settings.APP_NAME} — Appointment Confirmed ({booking_ref})"
         msg["From"] = app_settings.EMAIL_FROM or app_settings.COMPANY_EMAIL
         msg["To"] = recipient_email
-        msg.set_content(
-            f"Hi {customer_name},\n\n"
-            f"Your appointment at {branch_name} is booked!\n\n"
-            f"Booking Reference: {booking_ref}\n"
-            f"Service: {service_name}\n"
-            f"Date & Time: {appointment_time}\n\n"
-            f"For any changes, contact us on WhatsApp at {app_settings.WHATSAPP_COMPANY_PHONE}.\n"
-            f"Warm regards,\n{app_settings.APP_NAME}"
+        msg.set_content(plain_text)
+        msg.add_alternative(html_body, subtype="html")
+        msg.add_attachment(
+            ics_bytes,
+            maintype="text",
+            subtype="calendar",
+            filename=f"salon360-appointment-{booking_ref}.ics",
+        )
+        msg.add_attachment(
+            html_body.encode("utf-8"),
+            maintype="text",
+            subtype="html",
+            filename=f"salon360-receipt-{booking_ref}.html",
         )
 
-        with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=8) as server:
+        with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=12) as server:
             if app_settings.SMTP_USE_TLS and app_settings.SMTP_PORT != 1025:
                 server.starttls()
             if app_settings.SMTP_USERNAME and app_settings.SMTP_PASSWORD:
@@ -537,12 +680,24 @@ class NotificationService:
         recipient_email: Optional[str],
         customer_name: str,
         service_name: str,
+        stylist_name: str,
         branch_name: str,
+        branch_address: str,
+        branch_phone: str,
         appointment_time: str,
+        duration_min: int,
         booking_ref: str,
+        status_label: str,
+        subtotal: str,
+        discount_total: str,
+        wallet_applied: str,
+        grand_total: str,
+        balance_due: str,
+        start_at: datetime,
+        end_at: datetime,
         appointment_version: int = 1,
     ) -> bool:
-        """Sends (or demo-logs) booking confirmation email from COMPANY_EMAIL."""
+        """Sends (or demo-logs) booking confirmation email with receipt + calendar from COMPANY_EMAIL."""
         if not recipient_email:
             return False
 
@@ -555,9 +710,22 @@ class NotificationService:
                 recipient_email,
                 customer_name,
                 service_name,
+                stylist_name,
                 branch_name,
+                branch_address,
+                branch_phone,
                 appointment_time,
+                duration_min,
                 booking_ref,
+                status_label,
+                subtotal,
+                discount_total,
+                wallet_applied,
+                grand_total,
+                balance_due,
+                str(appointment_id),
+                start_at,
+                end_at,
             )
             if sent_via_smtp:
                 logger.info(
@@ -614,11 +782,21 @@ class NotificationService:
             if appt.services and appt.services[0].service
             else "Salon Service"
         )
+        stylist_name = (
+            appt.services[0].staff.display_name
+            if appt.services and appt.services[0].staff
+            else "Assigned Stylist"
+        )
+        duration_min = sum((sv.duration_min or 0) for sv in (appt.services or [])) or 30
         b_name = br.name if br else "Salon Branch"
         b_code = br.code if br else "S360"
+        addr_parts = [p for p in [getattr(br, "address", None), getattr(br, "city", None)] if p] if br else []
+        b_address = ", ".join(addr_parts) if addr_parts else b_name
+        b_phone = (getattr(br, "phone", None) or "") if br else ""
         tz_name = br.timezone if br else "Asia/Kolkata"
         local_time_label = _format_local_dt(appt.start_at, tz_name)
         booking_ref = f"S360-{b_code}-{str(appt.id)[:8].upper()}"
+        status_label = "Pending Advance Deposit" if appt.status == "pending_payment" else "Booking Confirmed"
 
         notif, _ = await NotificationService._get_or_create_notification(
             db=db,
@@ -666,9 +844,21 @@ class NotificationService:
             recipient_email=email,
             customer_name=c_name,
             service_name=s_name,
+            stylist_name=stylist_name,
             branch_name=b_name,
+            branch_address=b_address,
+            branch_phone=b_phone,
             appointment_time=local_time_label,
+            duration_min=duration_min,
             booking_ref=booking_ref,
+            status_label=status_label,
+            subtotal=str(appt.subtotal or Decimal("0.00")),
+            discount_total=str(appt.discount_total or Decimal("0.00")),
+            wallet_applied=str(appt.wallet_applied or Decimal("0.00")),
+            grand_total=str(appt.grand_total or appt.subtotal or Decimal("0.00")),
+            balance_due=str(appt.balance_due or Decimal("0.00")),
+            start_at=appt.start_at,
+            end_at=appt.end_at,
             appointment_version=appt.version or 1,
         )
 

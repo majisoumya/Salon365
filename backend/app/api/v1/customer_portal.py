@@ -432,26 +432,32 @@ async def _find_customer_by_identifier(
     ident = identifier.strip()
     if "@" in ident:
         res = await db.execute(
-            select(Customer).where(
+            select(Customer)
+            .where(
                 Customer.organization_id == org_id,
                 func.lower(Customer.email) == ident.lower(),
                 Customer.deleted_at.is_(None),
             )
+            .order_by(Customer.password_hash.is_(None), desc(Customer.updated_at))
+            .limit(1)
         )
-        return res.scalar_one_or_none()
+        return res.scalars().first()
 
     try:
         normalized_phone = normalize_phone_e164(ident)
     except Exception:
         normalized_phone = ident
     res = await db.execute(
-        select(Customer).where(
+        select(Customer)
+        .where(
             Customer.organization_id == org_id,
             Customer.phone_e164 == normalized_phone,
             Customer.deleted_at.is_(None),
         )
+        .order_by(Customer.password_hash.is_(None), desc(Customer.updated_at))
+        .limit(1)
     )
-    return res.scalar_one_or_none()
+    return res.scalars().first()
 
 
 async def _issue_customer_auth_response(

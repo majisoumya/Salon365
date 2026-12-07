@@ -13,8 +13,11 @@ def normalize_phone_e164(v: str) -> str:
     if not cleaned:
         raise ValueError("Phone number cannot be empty.")
     
+    # Handle 0-prefixed 10-digit Indian local numbers (e.g. 09830012345)
+    if re.fullmatch(r"0\d{10}", cleaned):
+        cleaned = f"+91{cleaned[1:]}"
     # If 10 digits without country code, assume India (+91)
-    if re.fullmatch(r"\d{10}", cleaned):
+    elif re.fullmatch(r"\d{10}", cleaned):
         cleaned = f"+91{cleaned}"
     elif not cleaned.startswith("+"):
         cleaned = f"+{cleaned}"

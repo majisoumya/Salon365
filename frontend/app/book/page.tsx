@@ -1039,7 +1039,7 @@ export default function CustomerBookingPage() {
   // ============================================================================
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-[#231F20] flex flex-col relative overflow-x-hidden">
+    <div className="min-h-screen bg-[#FAF7F2] text-[#231F20] flex flex-col relative overflow-x-clip">
       {/* Top Quiet-Luxury Header */}
       <header className="border-b border-[#E8DFD5] bg-[#FAF7F2]/95 backdrop-blur-md sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
@@ -1181,7 +1181,7 @@ export default function CustomerBookingPage() {
           </div>
         ) : (
           <div className="grid lg:grid-cols-12 gap-7 items-start">
-            <div className={`${currentStep < 5 ? "lg:col-span-8" : "lg:col-span-12 max-w-3xl mx-auto w-full"} space-y-6`}>
+            <div className={`${currentStep < 5 ? "lg:col-span-8 min-w-0" : "lg:col-span-12 max-w-3xl mx-auto w-full min-w-0"} space-y-6`}>
         {/* Quiet Luxury Pill Stepper (Steps 1 to 4) */}
         {currentStep < 5 && (
           <div className="rounded-md bg-white border border-[#E8DFD5] p-2 sm:p-2.5">
@@ -1365,19 +1365,22 @@ export default function CustomerBookingPage() {
 
             {/* Bottom sticky tray when a service is selected */}
             {selectedService && (
-              <div className="sticky bottom-4 p-3.5 rounded-2xl border border-primary/30 bg-card/95 backdrop-blur-md shadow-elevation flex items-center justify-between gap-3 animate-in slide-in-from-bottom-2">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+              <div className="sticky bottom-3 z-30 p-3.5 rounded-2xl border border-[#B87C76]/40 bg-white/95 backdrop-blur-md shadow-elevation flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in slide-in-from-bottom-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] uppercase font-bold text-[#7A6F6A] tracking-wider">
                     Selected Treatment
                   </span>
-                  <p className="font-bold text-sm text-foreground">
+                  <p className="font-bold text-sm text-[#231F20] truncate">
                     {selectedService.name} • ₹{selectedService.base_price} ({selectedService.duration_min}m)
                   </p>
                 </div>
                 <Button
                   size="sm"
-                  onClick={() => setCurrentStep(2)}
-                  className="gap-1.5 text-xs font-bold shrink-0"
+                  onClick={() => {
+                    setCurrentStep(2);
+                    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="w-full sm:w-auto gap-1.5 text-xs font-bold shrink-0"
                 >
                   Choose Date & Time <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
@@ -1555,19 +1558,22 @@ export default function CustomerBookingPage() {
 
             {/* Bottom Proceed Button */}
             {selectedSlot && (
-              <div className="sticky bottom-4 p-3.5 rounded-2xl border border-primary/30 bg-card/95 backdrop-blur-md shadow-elevation flex items-center justify-between gap-3 animate-in slide-in-from-bottom-2">
-                <div>
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+              <div className="sticky bottom-3 z-30 p-3.5 rounded-2xl border border-[#B87C76]/40 bg-white/95 backdrop-blur-md shadow-elevation flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in slide-in-from-bottom-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] uppercase font-bold text-[#7A6F6A] tracking-wider">
                     Selected Opening
                   </span>
-                  <p className="font-bold text-xs text-foreground">
+                  <p className="font-bold text-xs text-[#231F20] truncate">
                     {selectedSlot.local_start_time} with {selectedSlot.staff_name}
                   </p>
                 </div>
                 <Button
                   size="sm"
-                  onClick={() => setCurrentStep(3)}
-                  className="gap-1.5 text-xs font-bold shrink-0"
+                  onClick={() => {
+                    setCurrentStep(3);
+                    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="w-full sm:w-auto gap-1.5 text-xs font-bold shrink-0"
                 >
                   Enter Details <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
@@ -2064,13 +2070,13 @@ export default function CustomerBookingPage() {
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setCurrentStep(3)}
                 disabled={isSubmitting}
-                className="text-xs gap-1"
+                className="w-full sm:w-auto text-xs gap-1"
               >
                 <ArrowLeft className="w-3 h-3" /> Back
               </Button>
@@ -2079,7 +2085,7 @@ export default function CustomerBookingPage() {
                 onClick={handleSubmitBooking}
                 isLoading={isSubmitting}
                 disabled={isSubmitting}
-                className="gap-1.5 text-xs font-bold"
+                className="w-full sm:w-auto gap-1.5 text-xs font-bold py-2.5 sm:py-1.5"
               >
                 Confirm Appointment <CheckCircle2 className="w-4 h-4" />
               </Button>

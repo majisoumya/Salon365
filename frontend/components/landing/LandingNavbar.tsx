@@ -155,9 +155,10 @@ export function LandingNavbar({
             <a
               href={bookingHref}
               onClick={(e) => onBookClick(e, bookingHref)}
-              className="hidden sm:inline-flex items-center justify-center rounded-sm bg-[#DFC5C0] hover:bg-[#D1B0AA] text-[#231F20] px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.14em] transition-all hover:-translate-y-0.5"
+              className="inline-flex items-center justify-center rounded-sm bg-[#DFC5C0] hover:bg-[#D1B0AA] text-[#231F20] px-3 py-2 sm:px-5 sm:py-2.5 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] sm:tracking-[0.14em] transition-all hover:-translate-y-0.5 shrink-0"
             >
-              Book Appointment
+              <span className="sm:hidden">Book</span>
+              <span className="hidden sm:inline">Book Appointment</span>
             </a>
 
             <button

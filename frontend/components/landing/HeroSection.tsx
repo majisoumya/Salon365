@@ -57,7 +57,7 @@ export function HeroSection({
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 items-center">
           {/* Left Editorial Column */}
-          <div className="lg:col-span-6 space-y-6">
+          <div className="lg:col-span-6 min-w-0 space-y-6">
             {activeBranch && (
               <div className="inline-flex items-center gap-2 text-xs uppercase tracking-[0.2em] text-[#7A6F6A] font-medium">
                 <MapPin className="w-3.5 h-3.5 text-[#B87C76] shrink-0" />
@@ -124,7 +124,7 @@ export function HeroSection({
           </div>
 
           {/* Right Interactive Editorial Image Column */}
-          <div className="lg:col-span-6">
+          <div className="lg:col-span-6 min-w-0">
             <div className="relative mx-auto max-w-xl space-y-3">
               <div className="relative aspect-[4/3.8] sm:aspect-[4/3.6] overflow-hidden rounded-sm bg-[#EFE6DC] shadow-[0_24px_60px_-24px_rgba(35,31,32,0.22)]">
                 <img

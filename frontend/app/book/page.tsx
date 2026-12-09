@@ -151,6 +151,57 @@ export default function CustomerBookingPage() {
     typeof routeParams?.branchSlug === "string" ? routeParams.branchSlug : undefined;
   // Step State: 1 = Services, 2 = Stylist & Slot, 3 = Client Details, 4 = Review, 5 = Confirmed
   const [currentStep, setCurrentStep] = useState<number>(1);
+  const prevStepRef = useRef<number>(1);
+  const isPopStateRef = useRef<boolean>(false);
+
+  // Keep browser history synchronized so Back button steps back 1 step at a time
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!window.history.state || typeof window.history.state.bookingStep !== "number") {
+      window.history.replaceState({ ...(window.history.state || {}), bookingStep: 1 }, "");
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      const targetStep = event.state?.bookingStep;
+      if (typeof targetStep === "number" && targetStep >= 1 && targetStep <= 5) {
+        isPopStateRef.current = true;
+        setCurrentStep(targetStep);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const prev = prevStepRef.current;
+    if (isPopStateRef.current) {
+      isPopStateRef.current = false;
+      prevStepRef.current = currentStep;
+      return;
+    }
+    if (currentStep > prev) {
+      window.history.pushState(
+        { ...(window.history.state || {}), bookingStep: currentStep },
+        ""
+      );
+    }
+    prevStepRef.current = currentStep;
+  }, [currentStep]);
+
+  const handleStepBack = useCallback((fallbackStep: number) => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.history.state?.bookingStep === "number" &&
+      window.history.state.bookingStep > 1
+    ) {
+      window.history.back();
+      return;
+    }
+    setCurrentStep(fallbackStep);
+  }, []);
 
   // Data State
   const [branches, setBranches] = useState<BranchOption[]>([]);
@@ -1410,7 +1461,7 @@ export default function CustomerBookingPage() {
                 onClick={() => {
                   releaseCurrentHold();
                   setSelectedSlot(null);
-                  setCurrentStep(1);
+                  handleStepBack(1);
                 }}
                 className="text-xs gap-1"
               >
@@ -1749,7 +1800,7 @@ export default function CustomerBookingPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setCurrentStep(2)}
+                  onClick={() => handleStepBack(2)}
                   className="text-xs gap-1"
                 >
                   <ArrowLeft className="w-3 h-3" /> Back
@@ -2074,7 +2125,7 @@ export default function CustomerBookingPage() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setCurrentStep(3)}
+                onClick={() => handleStepBack(3)}
                 disabled={isSubmitting}
                 className="w-full sm:w-auto text-xs gap-1"
               >

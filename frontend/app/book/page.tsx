@@ -400,7 +400,7 @@ export default function CustomerBookingPage() {
         branch_id: selectedBranchId,
         service_id: selectedService.id,
         date: selectedDate,
-        slot_interval_min: "15",
+        slot_interval_min: String(selectedService.duration_min),
         min_notice_minutes: "30",
       });
 

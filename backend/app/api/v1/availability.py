@@ -34,7 +34,12 @@ async def get_availability(
     service_id: uuid.UUID = Query(..., description="Service ID to check availability for"),
     target_date: date = Query(..., alias="date", description="Target calendar date (YYYY-MM-DD)"),
     staff_id: Optional[uuid.UUID] = Query(None, description="Optional specific stylist/staff ID"),
-    slot_interval_min: int = Query(15, ge=5, le=60, description="Slot frequency in minutes"),
+    slot_interval_min: Optional[int] = Query(
+        None,
+        ge=5,
+        le=480,
+        description="Slot frequency in minutes (defaults to the service duration)",
+    ),
     min_notice_minutes: int = Query(60, ge=0, description="Minimum notice before booking in minutes"),
     db: AsyncSession = Depends(get_db),
 ):

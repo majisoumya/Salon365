@@ -67,7 +67,7 @@ class AvailabilityService:
         service_id: uuid.UUID,
         target_date: date,
         staff_id: Optional[uuid.UUID] = None,
-        slot_interval_min: int = 15,
+        slot_interval_min: Optional[int] = None,
         min_notice_minutes: int = 60,
         max_advance_days: int = 60,
         current_time_utc: Optional[datetime] = None,
@@ -386,22 +386,21 @@ class AvailabilityService:
                 else base_duration
             )
 
-            # Generate slots every slot_interval_min
-            # Align generator with local salon open time
-            curr_slot_local = datetime.combine(target_date, salon_open_time, tzinfo=tz)
-            curr_slot_utc = curr_slot_local.astimezone(timezone.utc)
-            slot_delta = timedelta(minutes=slot_interval_min)
+            # Generate slots aligned to each free interval using service duration gap
+            effective_interval = slot_interval_min if slot_interval_min is not None else duration_min
+            slot_delta = timedelta(minutes=max(5, effective_interval))
 
-            # Loop through candidate start times within salon hours
-            while curr_slot_utc < utc_salon_close:
-                slot_start = curr_slot_utc
-                slot_end = slot_start + timedelta(minutes=duration_min)
-                needed_block_start = slot_start - timedelta(minutes=buffer_before)
-                needed_block_end = slot_end + timedelta(minutes=buffer_after)
+            for free_start, free_end in free_intervals:
+                curr_slot_utc = free_start + timedelta(minutes=buffer_before)
+                while curr_slot_utc < free_end:
+                    slot_start = curr_slot_utc
+                    slot_end = slot_start + timedelta(minutes=duration_min)
+                    needed_block_start = slot_start - timedelta(minutes=buffer_before)
+                    needed_block_end = slot_end + timedelta(minutes=buffer_after)
 
-                # Check if block fits within salon hours
-                if needed_block_end <= utc_salon_close:
-                    # Check notice window rules
+                    if needed_block_end > free_end or needed_block_end > utc_salon_close:
+                        break
+
                     notice_satisfied = (
                         slot_start >= now_utc + timedelta(minutes=min_notice_minutes)
                     )
@@ -409,34 +408,27 @@ class AvailabilityService:
                         slot_start <= now_utc + timedelta(days=max_advance_days)
                     )
 
-                    if notice_satisfied and advance_satisfied:
-                        # Check if fits completely inside ANY free interval
-                        fits = any(
-                            (start <= needed_block_start and needed_block_end <= end)
-                            for start, end in free_intervals
+                    if notice_satisfied and advance_satisfied and needed_block_start >= free_start:
+                        local_s = slot_start.astimezone(tz)
+                        local_e = slot_end.astimezone(tz)
+                        candidate_slots.append(
+                            AvailabilitySlot(
+                                start_at=slot_start,
+                                end_at=slot_end,
+                                local_start_time=local_s.strftime("%I:%M %p"),
+                                local_end_time=local_e.strftime("%I:%M %p"),
+                                staff_id=st.id,
+                                staff_name=st.display_name,
+                                service_id=service_id,
+                                service_name=branch_service.service.name,
+                                duration_min=duration_min,
+                                buffer_before_min=buffer_before,
+                                buffer_after_min=buffer_after,
+                                price=Decimal(str(base_price)),
+                            )
                         )
 
-                        if fits:
-                            local_s = slot_start.astimezone(tz)
-                            local_e = slot_end.astimezone(tz)
-                            candidate_slots.append(
-                                AvailabilitySlot(
-                                    start_at=slot_start,
-                                    end_at=slot_end,
-                                    local_start_time=local_s.strftime("%I:%M %p"),
-                                    local_end_time=local_e.strftime("%I:%M %p"),
-                                    staff_id=st.id,
-                                    staff_name=st.display_name,
-                                    service_id=service_id,
-                                    service_name=branch_service.service.name,
-                                    duration_min=duration_min,
-                                    buffer_before_min=buffer_before,
-                                    buffer_after_min=buffer_after,
-                                    price=Decimal(str(base_price)),
-                                )
-                            )
-
-                curr_slot_utc += slot_delta
+                    curr_slot_utc += slot_delta
 
         # Sort candidate slots by start time, then staff name
         candidate_slots.sort(key=lambda s: (s.start_at, s.staff_name))

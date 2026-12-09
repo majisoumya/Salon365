@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
+import { useAdminTheme } from "@/lib/theme-context";
 import {
   AlertCircle,
   ArrowLeft,
@@ -12,14 +13,17 @@ import {
   Loader2,
   Lock,
   Mail,
+  Moon,
   ShieldCheck,
   Sparkles,
+  Sun,
 } from "lucide-react";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 
 export default function LoginPage() {
   const { login, isLoading } = useAuth();
+  const { theme, toggleTheme } = useAdminTheme();
   const [mode, setMode] = useState<"login" | "forgot">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -155,6 +159,25 @@ export default function LoginPage() {
             Authorized Staff &amp; Admin Access Only
           </div>
         )}
+        <div className="flex justify-end mb-2">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-border bg-card text-foreground text-xs font-semibold hover:bg-secondary transition-colors"
+          >
+            {theme === "dark" ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <span>Light Mode</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5" />
+                <span>Dark Mode</span>
+              </>
+            )}
+          </button>
+        </div>
         <div className="w-12 h-12 rounded-2xl bg-primary text-primary-foreground mx-auto flex items-center justify-center font-bold text-xl shadow-lg shadow-primary/20">
           S360
         </div>

@@ -9,6 +9,7 @@ import { useToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { prefetchSectionData } from "@/lib/admin-cache";
+import { useAdminTheme } from "@/lib/theme-context";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
 import {
@@ -35,6 +36,8 @@ import {
   Award,
   MessageCircle,
   BadgePercent,
+  Sun,
+  Moon,
 } from "lucide-react";
 
 interface NavItem {
@@ -154,6 +157,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, token, logout, hasPermission, isOwner } = useAuth();
   const { branches, activeBranch, setActiveBranchId, isLoadingBranches } = useBranch();
+  const { theme, toggleTheme } = useAdminTheme();
   const { showToast } = useToast();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -227,18 +231,27 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       {/* ------------------------------------------------------------- */}
       <aside className="hidden md:flex w-64 bg-card border-r border-border flex-col shrink-0 min-h-screen sticky top-0 h-screen">
         {/* Brand Header */}
-        <div className="p-4 border-b border-border flex items-center justify-between">
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-primary text-primary-foreground font-black flex items-center justify-center text-sm shadow-sm shadow-primary/30">
+        <div className="p-4 border-b border-border flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-primary text-primary-foreground font-black flex items-center justify-center text-sm shadow-sm shadow-primary/30 shrink-0">
               S360
             </div>
-            <div>
-              <h2 className="text-sm font-bold leading-tight">Salon360</h2>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold leading-tight text-foreground truncate">Salon360</h2>
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold truncate">
                 Multi-Branch Suite
               </p>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            className="p-2 rounded-xl border border-border bg-secondary/70 hover:bg-secondary text-foreground transition-colors shrink-0"
+          >
+            {theme === "dark" ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-foreground" />}
+          </button>
         </div>
 
         {/* User Info Capsule */}
@@ -361,10 +374,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
         <div className="flex items-center gap-2">
           {activeBranch && (
-            <span className="text-[11px] font-semibold text-muted-foreground bg-muted px-2.5 py-1 rounded-full truncate max-w-[140px]">
+            <span className="text-[11px] font-semibold text-muted-foreground bg-muted px-2.5 py-1 rounded-full truncate max-w-[120px]">
               {activeBranch.name}
             </span>
           )}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            className="p-1.5 rounded-lg border border-border bg-secondary/70 text-foreground hover:bg-secondary transition-colors"
+          >
+            {theme === "dark" ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+          </button>
           <button
             onClick={() => setShowLogoutConfirm(true)}
             className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"

@@ -291,7 +291,7 @@ class AuthService:
                 raise AppException(code="USER_NOT_FOUND", message="User not found or inactive.", status_code=404)
             return AuthService._build_user_summary(user)
 
-        return await cached_fetch(db, f"auth:profile:{user_id}", 30.0, _load)
+        return await cached_fetch(db, f"auth:profile:{user_id}", 300.0, _load)
 
     @staticmethod
     def _build_user_summary(user: User) -> UserSummary:

@@ -1,10 +1,11 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/lib/branch-context";
+import { prefetchSectionData } from "@/lib/admin-cache";
 import {
   LayoutDashboard,
   Calendar,
@@ -101,8 +102,20 @@ const NAV_ITEMS: NavItem[] = [
 
 export function DashboardSidebar() {
   const pathname = usePathname();
-  const { user, logout, hasPermission, isOwner } = useAuth();
+  const { user, token, logout, hasPermission, isOwner } = useAuth();
   const { branches, activeBranch, setActiveBranchId, isLoadingBranches } = useBranch();
+  const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
+
+  // Pre-warm core admin sections in background for 1-touch instant navigation
+  useEffect(() => {
+    if (!user || !token) return;
+    const timer = setTimeout(() => {
+      ["/dashboard", "/appointments", "/customers", "/services", "/staff"].forEach((href) => {
+        prefetchSectionData(href, apiBase, token, activeBranch?.id);
+      });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [user, token, activeBranch?.id, apiBase]);
 
   if (!user) return null;
 
@@ -187,7 +200,11 @@ export function DashboardSidebar() {
             <Link
               key={item.href}
               href={item.href}
-              className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+              prefetch={true}
+              onMouseEnter={() => prefetchSectionData(item.href, apiBase, token, activeBranch?.id)}
+              onFocus={() => prefetchSectionData(item.href, apiBase, token, activeBranch?.id)}
+              onTouchStart={() => prefetchSectionData(item.href, apiBase, token, activeBranch?.id)}
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-100 active:scale-[0.98] ${
                 isActive
                   ? "bg-primary text-primary-foreground font-semibold shadow-sm"
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/70"

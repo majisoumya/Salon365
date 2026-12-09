@@ -18,8 +18,9 @@ interface CachedHttpEntry {
   bodyText: string;
 }
 
-const ADMIN_CACHE_TTL_MS = 45_000;
-const MAX_CACHE_ENTRIES = 250;
+const ADMIN_CACHE_TTL_MS = 60_000;
+const ADMIN_STALE_TTL_MS = 300_000;
+const MAX_CACHE_ENTRIES = 350;
 
 const responseCache = new Map<string, CachedHttpEntry>();
 const inFlightRequests = new Map<string, Promise<CachedHttpEntry>>();
@@ -179,7 +180,7 @@ export function prefetchSectionData(
 function pruneIfNeeded(): void {
   const now = Date.now();
   responseCache.forEach((entry, key) => {
-    if (now - entry.ts >= ADMIN_CACHE_TTL_MS) {
+    if (now - entry.ts >= ADMIN_STALE_TTL_MS) {
       responseCache.delete(key);
     }
   });
@@ -188,6 +189,35 @@ function pruneIfNeeded(): void {
     if (oldestKey === undefined) break;
     responseCache.delete(oldestKey);
   }
+}
+
+export function invalidateAdminCacheByUrl(mutatedUrl: string): void {
+  const patterns: string[] = [];
+  if (mutatedUrl.includes("/appointments")) {
+    patterns.push("/appointments", "/dashboard/summary", "/reports");
+  } else if (mutatedUrl.includes("/customers")) {
+    patterns.push("/customers", "/wallets", "/dashboard/summary");
+  } else if (mutatedUrl.includes("/staff")) {
+    patterns.push("/staff", "/appointments");
+  } else if (mutatedUrl.includes("/services") || mutatedUrl.includes("/service-categories") || mutatedUrl.includes("/pricing")) {
+    patterns.push("/services", "/service-categories", "/pricing", "/appointments");
+  } else if (mutatedUrl.includes("/payments")) {
+    patterns.push("/payments", "/appointments", "/dashboard/summary", "/reports");
+  } else if (mutatedUrl.includes("/branches") || mutatedUrl.includes("/cancellations")) {
+    patterns.push("/branches", "/cancellations", "/dashboard/summary");
+  } else if (mutatedUrl.includes("/roles") || mutatedUrl.includes("/users")) {
+    patterns.push("/roles", "/permissions", "/users");
+  } else {
+    clearAdminCache();
+    return;
+  }
+
+  responseCache.forEach((_, key) => {
+    if (patterns.some((p) => key.includes(p))) {
+      responseCache.delete(key);
+    }
+  });
+  prefetchedSectionsAt.clear();
 }
 
 function buildResponse(entry: CachedHttpEntry): Response {
@@ -211,13 +241,7 @@ export function installAdminFetchCache(apiBaseUrl: string): () => void {
 
   const normalizedBase = apiBaseUrl.replace(/\/+$/, "");
 
-  const handleWindowFocus = () => {
-    clearAdminCache();
-  };
-
   if (installedRefCount === 1) {
-    window.addEventListener("focus", handleWindowFocus);
-
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const urlStr =
         typeof input === "string"
@@ -247,7 +271,7 @@ export function installAdminFetchCache(apiBaseUrl: string): () => void {
             urlStr.includes(frag)
           );
           if (!isReadLikePost) {
-            clearAdminCache();
+            invalidateAdminCacheByUrl(urlStr);
           }
         }
       }
@@ -265,12 +289,16 @@ export function installAdminFetchCache(apiBaseUrl: string): () => void {
       const cacheKey = `${hasAuth}::${branchScope}::${urlStr}`;
 
       const cached = responseCache.get(cacheKey);
-      if (cached && Date.now() - cached.ts < ADMIN_CACHE_TTL_MS) {
+      const age = cached ? Date.now() - cached.ts : Infinity;
+      if (cached && age < ADMIN_CACHE_TTL_MS) {
         return buildResponse(cached);
       }
 
       const pending = inFlightRequests.get(cacheKey);
       if (pending) {
+        if (cached && age < ADMIN_STALE_TTL_MS) {
+          return buildResponse(cached);
+        }
         const entry = await pending;
         return buildResponse(entry);
       }
@@ -294,12 +322,18 @@ export function installAdminFetchCache(apiBaseUrl: string): () => void {
       })();
 
       inFlightRequests.set(cacheKey, reqPromise);
-      try {
-        const entry = await reqPromise;
-        return buildResponse(entry);
-      } finally {
+      reqPromise.finally(() => {
         inFlightRequests.delete(cacheKey);
+      });
+
+      // Stale-While-Revalidate: serve cached snapshot immediately while refreshing in background
+      if (cached && age < ADMIN_STALE_TTL_MS) {
+        reqPromise.catch(() => {});
+        return buildResponse(cached);
       }
+
+      const entry = await reqPromise;
+      return buildResponse(entry);
     };
   }
 
@@ -307,7 +341,6 @@ export function installAdminFetchCache(apiBaseUrl: string): () => void {
     installedRefCount = Math.max(0, installedRefCount - 1);
     if (installedRefCount === 0 && originalFetch) {
       window.fetch = originalFetch;
-      window.removeEventListener("focus", handleWindowFocus);
     }
   };
 }

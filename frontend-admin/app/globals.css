@@ -83,7 +83,15 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Ensure native form controls & options stay legible in Black Dark Mode */
+/* Ensure native form controls & options stay legible in both Light and Black Dark Mode */
+:root select,
+:root option,
+:root input,
+:root textarea {
+  color: hsl(var(--foreground));
+  background-color: hsl(var(--card));
+}
+
 .dark select,
 .dark option,
 .dark input,

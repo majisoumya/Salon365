@@ -1612,7 +1612,7 @@ export default function AppointmentsPage() {
                     <Button
                       size="sm"
                       onClick={() => handleStatusTransition("completed", "Treatment completed")}
-                      className="bg-zinc-800 hover:bg-zinc-900 text-white text-xs gap-1.5"
+                      className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs gap-1.5"
                     >
                       <CheckCheck className="w-3.5 h-3.5" />
                       Complete Service

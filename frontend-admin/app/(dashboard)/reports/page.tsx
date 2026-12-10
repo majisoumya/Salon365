@@ -12,6 +12,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorPanel } from "@/components/ui/error-panel";
 import { SkeletonCard } from "@/components/ui/skeleton";
 import { StatCard } from "@/components/ui/stat-card";
+import { AnalyticsChartsGrid } from "@/components/reports/analytics-charts-grid";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -391,6 +392,7 @@ export default function ReportsAnalyticsPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState<boolean>(false);
+  const [chartRenderKey, setChartRenderKey] = useState<number>(1);
 
   const effectiveBranchId = useMemo(() => {
     if (selectedBranchId === "all") return null;
@@ -481,18 +483,18 @@ export default function ReportsAnalyticsPage() {
       const serviceQs = buildQuery({ staff_id: staffFilter || undefined });
 
       const requests: Promise<Response>[] = [
-        fetch(`${API_BASE_URL}/reports/overview?${overviewQs}`, { headers }),
-        fetch(`${API_BASE_URL}/reports/cancellations?${baseQs}`, { headers }),
-        fetch(`${API_BASE_URL}/reports/services?${serviceQs}`, { headers }),
-        fetch(`${API_BASE_URL}/reports/customers?${baseQs}`, { headers }),
+        fetch(`${API_BASE_URL}/reports/overview?${overviewQs}`, { headers, cache: "no-store" }),
+        fetch(`${API_BASE_URL}/reports/cancellations?${baseQs}`, { headers, cache: "no-store" }),
+        fetch(`${API_BASE_URL}/reports/services?${serviceQs}`, { headers, cache: "no-store" }),
+        fetch(`${API_BASE_URL}/reports/customers?${baseQs}`, { headers, cache: "no-store" }),
       ];
 
       if (canViewFinance) {
-        requests.push(fetch(`${API_BASE_URL}/reports/finance?${baseQs}`, { headers }));
-        requests.push(fetch(`${API_BASE_URL}/reports/wallet-liability?${baseQs}`, { headers }));
+        requests.push(fetch(`${API_BASE_URL}/reports/finance?${baseQs}`, { headers, cache: "no-store" }));
+        requests.push(fetch(`${API_BASE_URL}/reports/wallet-liability?${baseQs}`, { headers, cache: "no-store" }));
       }
       if (canViewStaff) {
-        requests.push(fetch(`${API_BASE_URL}/reports/staff-performance?${baseQs}`, { headers }));
+        requests.push(fetch(`${API_BASE_URL}/reports/staff-performance?${baseQs}`, { headers, cache: "no-store" }));
       }
 
       const responses = await Promise.all(requests);
@@ -551,6 +553,7 @@ export default function ReportsAnalyticsPage() {
       if (sectionErrors.length > 0) {
         setErrorMsg(`Some report sections returned errors: ${sectionErrors.join(", ")}`);
       }
+      setChartRenderKey((k) => k + 1);
     } catch (err: any) {
       setErrorMsg(err?.message || "Unable to load live reporting metrics.");
     } finally {
@@ -940,6 +943,14 @@ export default function ReportsAnalyticsPage() {
               icon={<AlertTriangle className="w-4 h-4" />}
             />
           </div>
+
+          {/* Live Animated 4-Chart Visualization Suite */}
+          <AnalyticsChartsGrid
+            dailyTrend={overview.daily_trend || []}
+            categories={servicesReport?.categories || []}
+            staffRows={staffPerf || []}
+            renderKey={chartRenderKey}
+          />
 
           {/* Recognition Breakdown + Appointment Funnel */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -495,8 +495,13 @@ class PublicBookingService:
                 except Exception as ne:
                     logger.warning(f"Could not dispatch online booking confirmation: {ne}")
 
-            if "PYTEST_CURRENT_TEST" in os.environ or os.getenv("VERCEL"):
+            if "PYTEST_CURRENT_TEST" in os.environ:
                 await _dispatch_notifications_bg(organization_id, appt_id)
+            elif os.getenv("VERCEL"):
+                try:
+                    await asyncio.wait_for(_dispatch_notifications_bg(organization_id, appt_id), timeout=10.0)
+                except Exception as exc:
+                    logger.warning("Notification dispatch timed out/failed on Vercel for %s: %s", appt_id, exc)
             else:
                 asyncio.create_task(_dispatch_notifications_bg(organization_id, appt_id))
 

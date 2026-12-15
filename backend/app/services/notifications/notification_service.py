@@ -661,7 +661,7 @@ class NotificationService:
             filename=f"salon360-receipt-{booking_ref}.html",
         )
 
-        with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=12) as server:
+        with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=5) as server:
             if app_settings.SMTP_USE_TLS and app_settings.SMTP_PORT != 1025:
                 server.starttls()
             if app_settings.SMTP_USERNAME and app_settings.SMTP_PASSWORD:
@@ -705,27 +705,30 @@ class NotificationService:
         sender_email = app_settings.COMPANY_EMAIL or app_settings.EMAIL_FROM
 
         try:
-            sent_via_smtp = await asyncio.to_thread(
-                NotificationService._send_smtp_booking_email_sync,
-                recipient_email,
-                customer_name,
-                service_name,
-                stylist_name,
-                branch_name,
-                branch_address,
-                branch_phone,
-                appointment_time,
-                duration_min,
-                booking_ref,
-                status_label,
-                subtotal,
-                discount_total,
-                wallet_applied,
-                grand_total,
-                balance_due,
-                str(appointment_id),
-                start_at,
-                end_at,
+            sent_via_smtp = await asyncio.wait_for(
+                asyncio.to_thread(
+                    NotificationService._send_smtp_booking_email_sync,
+                    recipient_email,
+                    customer_name,
+                    service_name,
+                    stylist_name,
+                    branch_name,
+                    branch_address,
+                    branch_phone,
+                    appointment_time,
+                    duration_min,
+                    booking_ref,
+                    status_label,
+                    subtotal,
+                    discount_total,
+                    wallet_applied,
+                    grand_total,
+                    balance_due,
+                    str(appointment_id),
+                    start_at,
+                    end_at,
+                ),
+                timeout=6.0,
             )
             if sent_via_smtp:
                 logger.info(

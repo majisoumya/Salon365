@@ -96,11 +96,16 @@ export type RefreshSessionResult =
   | { status: "network_error" };
 
 const inFlightRefreshMap = new Map<string, Promise<RefreshSessionResult>>();
+const recentRefreshSuccessMap = new Map<string, { at: number; result: RefreshSessionResult }>();
 
 export async function refreshStaffSession(
   portal?: PortalRole
 ): Promise<RefreshSessionResult> {
   const key = portal || "default";
+  const recent = recentRefreshSuccessMap.get(key);
+  if (recent && Date.now() - recent.at < 2500) {
+    return recent.result;
+  }
   const existing = inFlightRefreshMap.get(key);
   if (existing) {
     return existing;
@@ -116,8 +121,11 @@ export async function refreshStaffSession(
       });
       if (res.ok) {
         const data = (await res.json()) as AuthTokenResponse;
-        return { status: "ok", data };
+        const okResult: RefreshSessionResult = { status: "ok", data };
+        recentRefreshSuccessMap.set(key, { at: Date.now(), result: okResult });
+        return okResult;
       }
+      recentRefreshSuccessMap.delete(key);
       if (res.status === 401 || res.status === 403) {
         return { status: "unauthorized" };
       }

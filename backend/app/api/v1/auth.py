@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_current_user
-from app.core.errors import AppException
+from app.core.errors import AppException, app_exception_handler
 from app.db.session import get_db
 from app.schemas.auth import (
     LoginRequest,
@@ -123,10 +123,17 @@ async def refresh_token(
     if not token_to_use and body and body.refresh_token:
         token_to_use = body.refresh_token
 
-    new_access_token, new_refresh_token, user_summary = await AuthService.refresh_session(
-        db=db,
-        raw_refresh_token=token_to_use or "",
-    )
+    try:
+        new_access_token, new_refresh_token, user_summary = await AuthService.refresh_session(
+            db=db,
+            raw_refresh_token=token_to_use or "",
+        )
+    except AppException as exc:
+        if exc.status_code in (401, 403) and token_to_use:
+            err_resp = await app_exception_handler(request, exc)
+            clear_refresh_cookie(err_resp, portal=portal)
+            return err_resp  # type: ignore[return-value]
+        raise
 
     if portal is not None and not user_summary.has_role(portal):
         clear_refresh_cookie(response, portal=portal)

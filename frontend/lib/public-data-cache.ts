@@ -1,7 +1,6 @@
 "use client";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api/v1";
-const CACHE_TTL_MS = 60_000;
 const STALE_MAX_MS = 5 * 60_000;
 
 interface CacheRecord<T> {
@@ -45,17 +44,20 @@ function writeStorage<T>(key: string, data: T) {
 
 async function fetchJsonWithSWR<T>(key: string, path: string): Promise<T> {
   const cached = readStorage<T>(key);
-  const age = cached ? Date.now() - cached.ts : Infinity;
 
   const triggerNetwork = () => {
     const existing = inflight.get(key);
     if (existing) return existing as Promise<T>;
-    const req = fetch(`${API_BASE_URL}${path}`)
+    const req = fetch(`${API_BASE_URL}${path}`, { cache: "no-store" })
       .then(async (res) => {
         if (!res.ok) throw new Error(`Request failed (${res.status})`);
         const json = (await res.json()) as T;
         writeStorage(key, json);
         return json;
+      })
+      .catch((err) => {
+        if (cached) return cached.data;
+        throw err;
       })
       .finally(() => {
         inflight.delete(key);
@@ -64,13 +66,6 @@ async function fetchJsonWithSWR<T>(key: string, path: string): Promise<T> {
     return req;
   };
 
-  if (cached && age < CACHE_TTL_MS) {
-    return cached.data;
-  }
-  if (cached && age < STALE_MAX_MS) {
-    triggerNetwork().catch(() => {});
-    return cached.data;
-  }
   return triggerNetwork();
 }
 
@@ -84,4 +79,9 @@ export function fetchPublicCatalogCached<T = any>(branchId: string): Promise<T> 
 
 export function fetchPublicStaffCached<T = any[]>(branchId: string): Promise<T> {
   return fetchJsonWithSWR<T>(`staff:${branchId}`, `/public/branches/${branchId}/staff`);
+}
+
+export function fetchPublicOffersCached<T = any[]>(branchId?: string): Promise<T> {
+  const qs = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : "";
+  return fetchJsonWithSWR<T>(`offers:${branchId || "all"}`, `/pricing/public/offers${qs}`);
 }

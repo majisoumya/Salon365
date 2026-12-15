@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_current_user
+from app.core.errors import AppException
 from app.db.session import get_db
 from app.schemas.auth import (
     LoginRequest,
@@ -26,11 +27,18 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 REFRESH_COOKIE_NAME = "salon360_refresh"
 
 
-def set_refresh_cookie(response: Response, raw_token: str) -> None:
+def get_refresh_cookie_name(portal: Optional[str] = None) -> str:
+    """Isolates refresh cookies per role portal on shared hosts (e.g. localhost) while preserving Owner/default compatibility."""
+    if portal in {"branch_manager", "receptionist", "stylist"}:
+        return f"{REFRESH_COOKIE_NAME}_{portal}"
+    return REFRESH_COOKIE_NAME
+
+
+def set_refresh_cookie(response: Response, raw_token: str, portal: Optional[str] = None) -> None:
     settings = get_settings()
     max_age = settings.REFRESH_TOKEN_TTL_DAYS * 24 * 3600
     response.set_cookie(
-        key=REFRESH_COOKIE_NAME,
+        key=get_refresh_cookie_name(portal),
         value=raw_token,
         max_age=max_age,
         expires=max_age,
@@ -42,10 +50,10 @@ def set_refresh_cookie(response: Response, raw_token: str) -> None:
     )
 
 
-def clear_refresh_cookie(response: Response) -> None:
+def clear_refresh_cookie(response: Response, portal: Optional[str] = None) -> None:
     settings = get_settings()
     response.delete_cookie(
-        key=REFRESH_COOKIE_NAME,
+        key=get_refresh_cookie_name(portal),
         path="/api/v1/auth",
         domain=settings.COOKIE_DOMAIN if settings.COOKIE_DOMAIN != "localhost" else None,
         secure=settings.COOKIE_SECURE,
@@ -76,10 +84,11 @@ async def login(
         password=payload.password,
         ip_address=client_ip,
         user_agent=user_agent,
+        portal=payload.portal,
     )
 
-    # Set secure HttpOnly cookie for web clients
-    set_refresh_cookie(response, raw_refresh)
+    # Set secure HttpOnly cookie for web clients (isolated per portal on shared hosts)
+    set_refresh_cookie(response, raw_refresh, portal=payload.portal)
 
     return TokenResponse(
         access_token=access_token,
@@ -97,15 +106,20 @@ async def login(
     description="Rotates the refresh token and returns a new access token.",
 )
 async def refresh_token(
+    request: Request,
     response: Response,
     body: Optional[RefreshRequest] = None,
     salon360_refresh: Optional[str] = Cookie(None),
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     settings = get_settings()
+    portal = body.portal if body else None
+    cookie_name = get_refresh_cookie_name(portal)
 
-    # Prioritize cookie; fall back to body payload
-    token_to_use = salon360_refresh
+    # Prioritize portal-scoped cookie; fall back to default cookie (for owner/legacy) or body payload
+    token_to_use = request.cookies.get(cookie_name)
+    if not token_to_use and portal in {None, "owner"}:
+        token_to_use = salon360_refresh
     if not token_to_use and body and body.refresh_token:
         token_to_use = body.refresh_token
 
@@ -114,7 +128,15 @@ async def refresh_token(
         raw_refresh_token=token_to_use or "",
     )
 
-    set_refresh_cookie(response, new_refresh_token)
+    if portal is not None and not user_summary.has_role(portal):
+        clear_refresh_cookie(response, portal=portal)
+        raise AppException(
+            code="PORTAL_ACCESS_DENIED",
+            message=f"Access denied: your account is not authorized for the {portal.replace('_', ' ').title()} Portal.",
+            status_code=403,
+        )
+
+    set_refresh_cookie(response, new_refresh_token, portal=portal)
 
     return TokenResponse(
         access_token=new_access_token,
@@ -132,17 +154,22 @@ async def refresh_token(
     description="Revokes active session refresh token and clears browser cookies.",
 )
 async def logout(
+    request: Request,
     response: Response,
     body: Optional[LogoutRequest] = None,
     salon360_refresh: Optional[str] = Cookie(None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    token_to_revoke = salon360_refresh
+    portal = body.portal if body else None
+    cookie_name = get_refresh_cookie_name(portal)
+    token_to_revoke = request.cookies.get(cookie_name)
+    if not token_to_revoke and portal in {None, "owner"}:
+        token_to_revoke = salon360_refresh
     if not token_to_revoke and body and body.refresh_token:
         token_to_revoke = body.refresh_token
 
     await AuthService.logout_staff(db=db, raw_refresh_token=token_to_revoke)
-    clear_refresh_cookie(response)
+    clear_refresh_cookie(response, portal=portal)
 
     return {"status": "logged_out", "message": "Session successfully terminated."}
 
@@ -157,6 +184,20 @@ async def get_me(
     current_user: UserSummary = Depends(get_current_user),
 ) -> UserSummary:
     return current_user
+
+
+@router.get(
+    "/permission-version",
+    summary="Check Permission Revision",
+    description="Lightweight endpoint returning current permission_version and active status for prompt portal refresh.",
+)
+async def get_permission_version_status(
+    current_user: UserSummary = Depends(get_current_user),
+) -> dict:
+    return {
+        "permission_version": current_user.permission_version,
+        "is_active": current_user.is_active,
+    }
 
 
 @router.post(

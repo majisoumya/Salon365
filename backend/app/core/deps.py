@@ -19,6 +19,7 @@ security_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> UserSummary:
@@ -51,6 +52,7 @@ async def get_current_user(
         )
 
     user_profile = await AuthService.get_user_profile(db, user_uuid)
+    request.state.permission_version = user_profile.permission_version
     return user_profile
 
 

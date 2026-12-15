@@ -30,11 +30,13 @@ salon360/
 │   ├── tests/                # Pytest unit & integration test suite
 │   ├── pyproject.toml        # Backend dependencies & tool config
 │   └── Dockerfile
-├── frontend/                 # Next.js 14+ (App Router) with TypeScript & Tailwind CSS
-│   ├── app/                  # Route groups & root application shell
-│   ├── tailwind.config.ts    # Design tokens & color system
-│   ├── package.json          # Frontend dependencies & scripts
-│   └── Dockerfile
+├── frontend/                 # Customer Landing & Booking Web App (Next.js 14, port 3000)
+├── frontend-owner/           # Owner Portal (Next.js 14, port 3001)
+├── frontend-branch-manager/  # Branch Manager Portal (Next.js 14, port 3002)
+├── frontend-receptionist/    # Receptionist Front-Desk Portal (Next.js 14, port 3003)
+├── frontend-stylist/         # Stylist Self-Service Portal (Next.js 14, port 3004)
+├── packages/
+│   └── portal-shared/        # Shared API client, auth/RBAC helpers, types, validators & UI kit
 ├── infra/
 │   └── docker/
 │       └── docker-compose.dev.yml  # Local PostgreSQL 16 & Redis 7 services
@@ -92,15 +94,23 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - **API Readiness Check:** `http://localhost:8000/ready`
 - **Interactive OpenAPI Documentation:** `http://localhost:8000/docs`
 
-### 4.4 Frontend Setup & Startup
+### 4.4 Frontend Portals Setup & Startup
+
+All portals share the single FastAPI backend (`http://localhost:8000`) via `/api/v1` rewrites configured in each portal's `next.config.mjs`.
+
+| Portal | Folder | Port | Dev Command | Build Command |
+|---|---|---|---|---|
+| Customer Web App | `frontend/` | `3000` | `npm --prefix frontend run dev` | `npm --prefix frontend run build` |
+| Owner Portal | `frontend-owner/` | `3001` | `npm --prefix frontend-owner run dev` | `npm --prefix frontend-owner run build` |
+| Branch Manager Portal | `frontend-branch-manager/` | `3002` | `npm --prefix frontend-branch-manager run dev` | `npm --prefix frontend-branch-manager run build` |
+| Receptionist Portal | `frontend-receptionist/` | `3003` | `npm --prefix frontend-receptionist run dev` | `npm --prefix frontend-receptionist run build` |
+| Stylist Portal | `frontend-stylist/` | `3004` | `npm --prefix frontend-stylist run dev` | `npm --prefix frontend-stylist run build` |
+
 ```bash
-# In a new terminal, navigate to frontend directory
-cd frontend
-
-# Install dependencies
+# Install dependencies for any portal (example: Branch Manager Portal)
+cd frontend-branch-manager
+cp .env.example .env.local
 npm install
-
-# Run frontend development server (runs at http://localhost:3000)
 npm run dev
 ```
 Open [http://localhost:3000](http://localhost:3000) in your browser to view the application shell.

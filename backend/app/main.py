@@ -54,6 +54,9 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
 
         response.headers[header_name] = request_id
         response.headers["X-Response-Time"] = f"{process_time:.4f}s"
+        perm_ver = getattr(request.state, "permission_version", None)
+        if perm_ver:
+            response.headers["X-Permission-Version"] = str(perm_ver)
         return response
 
 
@@ -62,6 +65,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
     if "PYTEST_CURRENT_TEST" not in os.environ:
+        settings.validate_production_security()
         # Pre-warm PostgreSQL connection pool to avoid cold TLS/pooler latency on first user hit
         await check_db_connection()
     yield

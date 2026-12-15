@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -33,6 +33,12 @@ class User(Base, TimestampMixin, SoftDeleteMixin):
 
     # Relationships
     branch_roles: Mapped[List["UserBranchRole"]] = relationship("UserBranchRole", back_populates="user", cascade="all, delete-orphan")
+    permission_overrides: Mapped[List["UserPermissionOverride"]] = relationship(
+        "UserPermissionOverride",
+        foreign_keys="UserPermissionOverride.user_id",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
     refresh_tokens: Mapped[List["RefreshToken"]] = relationship("RefreshToken", back_populates="user", cascade="all, delete-orphan")
 
     __table_args__ = (
@@ -141,3 +147,38 @@ class RefreshToken(Base):
 
     # Relationships
     user: Mapped["User"] = relationship("User", back_populates="refresh_tokens")
+
+
+class UserPermissionOverride(Base, TimestampMixin):
+    """Explicit per-user allow or deny permission override (branch-scoped or org-wide)."""
+
+    __tablename__ = "user_permissions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=generate_uuid
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    permission_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    branch_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("branches.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    effect: Mapped[str] = mapped_column(String(10), nullable=False, default="deny")
+    reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    user: Mapped["User"] = relationship("User", foreign_keys=[user_id], back_populates="permission_overrides")
+    permission: Mapped["Permission"] = relationship("Permission")
+
+    __table_args__ = (
+        CheckConstraint("effect IN ('allow', 'deny')", name="chk_user_permissions_effect"),
+        UniqueConstraint("user_id", "permission_id", "branch_id", name="uq_user_permission_branch"),
+    )

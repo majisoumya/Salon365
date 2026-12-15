@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCustomerAuth } from "@/lib/customer-auth-context";
+import { findNearestBranch } from "@/lib/nearest-branch";
 import {
   fetchPublicBranchesCached,
   fetchPublicCatalogCached,
+  fetchPublicOffersCached,
   fetchPublicStaffCached,
 } from "@/lib/public-data-cache";
 import { LandingNavbar } from "@/components/landing/LandingNavbar";
@@ -61,12 +63,72 @@ export default function CustomerLandingPage() {
 
   const [branches, setBranches] = useState<BranchSummary[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState<string>("");
+  const [nearestBranchId, setNearestBranchId] = useState<string>("");
+  const [locatingBranch, setLocatingBranch] = useState(false);
   const [categories, setCategories] = useState<CatalogCategory[]>([]);
   const [staff, setStaff] = useState<StaffProfile[]>([]);
+  const [offers, setOffers] = useState<LandingOffer[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const geoAttemptedRef = useRef(false);
 
-  // Configurable active offers (remains hidden when empty)
-  const offers: LandingOffer[] = [];
+  const handleSelectBranch = useCallback((branchId: string) => {
+    setSelectedBranchId(branchId);
+    try {
+      sessionStorage.setItem("s360_manual_branch_id", branchId);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const detectNearestBranch = useCallback(
+    (branchList: BranchSummary[], forceSelect = false) => {
+      if (
+        branchList.length <= 1 ||
+        typeof window === "undefined" ||
+        !("geolocation" in navigator)
+      ) {
+        return;
+      }
+      setLocatingBranch(true);
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const match = await findNearestBranch(branchList, {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+            });
+            if (match?.branch) {
+              setNearestBranchId(match.branch.id);
+              const manualId = (() => {
+                try {
+                  return sessionStorage.getItem("s360_manual_branch_id");
+                } catch {
+                  return null;
+                }
+              })();
+              if (forceSelect || !manualId) {
+                setSelectedBranchId(match.branch.id);
+                if (forceSelect) {
+                  try {
+                    sessionStorage.removeItem("s360_manual_branch_id");
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+          } finally {
+            setLocatingBranch(false);
+          }
+        },
+        () => {
+          setLocatingBranch(false);
+        },
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -75,8 +137,23 @@ export default function CustomerLandingPage() {
         if (!active) return;
         const safeList = Array.isArray(list) ? list : [];
         setBranches(safeList);
-        if (safeList.length > 0 && !selectedBranchId) {
-          setSelectedBranchId(safeList[0].id);
+        if (safeList.length > 0) {
+          let manualId: string | null = null;
+          try {
+            manualId = sessionStorage.getItem("s360_manual_branch_id");
+          } catch {
+            manualId = null;
+          }
+          const validManual = manualId && safeList.some((b) => b.id === manualId);
+          if (validManual && manualId) {
+            setSelectedBranchId(manualId);
+          } else if (!selectedBranchId) {
+            setSelectedBranchId(safeList[0].id);
+          }
+          if (!geoAttemptedRef.current && safeList.length > 1) {
+            geoAttemptedRef.current = true;
+            detectNearestBranch(safeList, false);
+          }
         }
       })
       .catch(() => {
@@ -85,7 +162,7 @@ export default function CustomerLandingPage() {
     return () => {
       active = false;
     };
-  }, [selectedBranchId]);
+  }, [detectNearestBranch, selectedBranchId]);
 
   useEffect(() => {
     if (!selectedBranchId) return;
@@ -97,10 +174,12 @@ export default function CustomerLandingPage() {
         categories: [],
       })),
       fetchPublicStaffCached(selectedBranchId).catch(() => []),
-    ]).then(([catalog, staffList]) => {
+      fetchPublicOffersCached(selectedBranchId).catch(() => []),
+    ]).then(([catalog, staffList, offerList]) => {
       if (!active) return;
       setCategories(Array.isArray(catalog?.categories) ? catalog.categories : []);
       setStaff(Array.isArray(staffList) ? staffList : []);
+      setOffers(Array.isArray(offerList) ? offerList : []);
       setLoadingCatalog(false);
     });
 
@@ -143,7 +222,10 @@ export default function CustomerLandingPage() {
         salonName={SALON_BRAND_NAME}
         branches={branches}
         selectedBranchId={selectedBranchId}
-        onSelectBranch={setSelectedBranchId}
+        nearestBranchId={nearestBranchId}
+        locatingBranch={locatingBranch}
+        onSelectBranch={handleSelectBranch}
+        onDetectNearestBranch={() => detectNearestBranch(branches, true)}
         hasExperts={staff.length > 0}
         bookingHref={bookingHref}
         onBookClick={handleBookClick}
@@ -200,7 +282,7 @@ export default function CustomerLandingPage() {
         salonName={SALON_BRAND_NAME}
         branches={branches}
         activeBranch={activeBranch}
-        onSelectBranch={setSelectedBranchId}
+        onSelectBranch={handleSelectBranch}
         bookingHref={bookingHref}
         onBookClick={handleBookClick}
         hasExperts={staff.length > 0}

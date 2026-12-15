@@ -218,3 +218,28 @@ def test_clone_settings_owner_only(manager_user, owner_user):
     test_app.dependency_overrides[get_current_user] = lambda: owner_user
     res = client.post("/branches/b-1/clone-settings")
     assert res.status_code == 200
+
+
+def test_delete_branch_requires_branches_delete_or_owner(manager_user, owner_user):
+    """Deleting a branch requires branches.delete permission (owner-only by default)."""
+    from app.core.deps import require_permission
+
+    test_app = FastAPI()
+    register_error_handlers(test_app)
+
+    @test_app.delete("/branches/{branch_id}")
+    async def delete_stub(branch_id: uuid.UUID, user: UserSummary = Depends(require_permission("branches.delete"))):
+        return {"deleted": True}
+
+    client = TestClient(test_app)
+    target_id = str(uuid.uuid4())
+
+    # Manager (has branches.manage, NOT branches.delete) -> Denied (403)
+    test_app.dependency_overrides[get_current_user] = lambda: manager_user
+    res = client.delete(f"/branches/{target_id}")
+    assert res.status_code == 403
+
+    # Owner -> Allowed (200)
+    test_app.dependency_overrides[get_current_user] = lambda: owner_user
+    res = client.delete(f"/branches/{target_id}")
+    assert res.status_code == 200

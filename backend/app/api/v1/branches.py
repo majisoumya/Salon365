@@ -162,6 +162,33 @@ async def update_branch(
     return _branch_to_read(branch)
 
 
+@router.delete(
+    "/{branch_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a salon branch",
+    dependencies=[Depends(require_permission("branches.delete"))],
+)
+async def delete_branch(
+    branch_id: uuid.UUID,
+    request: Request,
+    current_user: UserSummary = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Archives/deletes a branch (Owner or roles granted branches.delete only)."""
+    ip_address = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+
+    await BranchService.delete_branch(
+        db=db,
+        branch_id=branch_id,
+        organization_id=current_user.organization_id,
+        actor_user=current_user,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Operating Hours Endpoints
 # ---------------------------------------------------------------------------
@@ -378,7 +405,7 @@ async def update_branch_settings(
     "/{branch_id}/clone-settings",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Clone settings from another branch",
-    dependencies=[Depends(require_owner)],
+    dependencies=[Depends(require_permission("branches.manage"))],
 )
 async def clone_branch_settings(
     branch_id: uuid.UUID,

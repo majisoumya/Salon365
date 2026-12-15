@@ -25,6 +25,48 @@ from app.services.pricing_service import PricingService
 router = APIRouter(prefix="/pricing", tags=["Pricing & Rules Engine"])
 
 
+@router.get("/public/offers")
+async def list_public_offers(
+    branch_id: Optional[uuid.UUID] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns active promotional and off-peak offers for the public customer landing page."""
+    from datetime import date
+    from app.core.cache import cached_fetch
+
+    async def _load():
+        today = date.today()
+        stmt = select(PricingRule).where(
+            PricingRule.is_active.is_(True),
+            PricingRule.rule_type.in_(("promotional", "off_peak_discount")),
+            or_(PricingRule.valid_from.is_(None), PricingRule.valid_from <= today),
+            or_(PricingRule.valid_to.is_(None), PricingRule.valid_to >= today),
+        )
+        if branch_id:
+            stmt = stmt.where(
+                or_(PricingRule.branch_id.is_(None), PricingRule.branch_id == branch_id)
+            )
+        stmt = stmt.order_by(PricingRule.priority.desc(), PricingRule.created_at.desc()).limit(6)
+        rows = (await db.execute(stmt)).scalars().all()
+        offers = []
+        for r in rows:
+            val_str = f"{int(r.adjustment_value)}%" if r.adjustment_type == "percent" and r.adjustment_value == int(r.adjustment_value) else (
+                f"{r.adjustment_value}%" if r.adjustment_type == "percent" else f"₹{r.adjustment_value}"
+            )
+            badge = f"{val_str} OFF"
+            offers.append({
+                "id": str(r.id),
+                "code": (r.conditions or {}).get("promo_code") or r.rule_type.upper(),
+                "title": r.name,
+                "description": r.description,
+                "badgeText": badge,
+            })
+        return offers
+
+    cache_key = f"public:offers:{branch_id or 'all'}"
+    return await cached_fetch(db, cache_key, 60.0, _load)
+
+
 @router.post("/quote", response_model=PricingQuote)
 async def calculate_quote(
     request: QuoteRequest,
@@ -128,6 +170,7 @@ async def create_pricing_rule(
     await db.refresh(rule)
     from app.core.cache import app_cache
     app_cache.invalidate_prefix("pricing:")
+    app_cache.invalidate_prefix("public:offers")
     return rule
 
 
@@ -157,6 +200,7 @@ async def update_pricing_rule(
     await db.refresh(rule)
     from app.core.cache import app_cache
     app_cache.invalidate_prefix("pricing:")
+    app_cache.invalidate_prefix("public:offers")
     return rule
 
 
@@ -181,4 +225,5 @@ async def delete_pricing_rule(
     await db.commit()
     from app.core.cache import app_cache
     app_cache.invalidate_prefix("pricing:")
+    app_cache.invalidate_prefix("public:offers")
     return None

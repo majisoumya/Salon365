@@ -205,3 +205,46 @@ class PublicStaffItem(BaseModel):
     photo_url: Optional[str] = None
     bio: Optional[str] = None
     supported_branch_service_ids: List[UUID] = Field(default_factory=list)
+
+
+class StaffBranchAssignmentItem(BaseModel):
+    branch_id: Optional[UUID] = None
+    branch_name: Optional[str] = None
+    role: str
+
+
+class StaffDirectoryItem(BaseModel):
+    entry_id: str
+    staff_id: Optional[UUID] = None
+    user_id: Optional[UUID] = None
+    organization_id: UUID
+    branch_id: Optional[UUID] = None
+    branch_name: Optional[str] = None
+    assigned_branches: List[StaffBranchAssignmentItem] = Field(default_factory=list)
+    role: Literal["branch_manager", "receptionist", "stylist", "owner"]
+    display_name: str
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    photo_url: Optional[str] = None
+    bio: Optional[str] = None
+    designation: str
+    is_bookable: bool = False
+    account_is_active: Optional[bool] = None
+    employment_is_active: bool = True
+    services_count: int = 0
+    schedules: List[ScheduleResponse] = Field(default_factory=list)
+    leave_records: List[StaffLeaveResponse] = Field(default_factory=list)
+    created_at: datetime
+
+
+class StaffDirectoryResponse(BaseModel):
+    items: List[StaffDirectoryItem] = Field(default_factory=list)
+    total: int
+    counts_by_role: dict = Field(default_factory=dict)
+    limit: int
+    offset: int
+
+
+class EnsureStaffProfileRequest(BaseModel):
+    user_id: UUID
+    branch_id: UUID

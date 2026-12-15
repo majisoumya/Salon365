@@ -18,7 +18,9 @@ class Settings(BaseSettings):
     APP_NAME: str = Field(default="Salon360 Platform")
     APP_BASE_URL: str = Field(default="http://localhost:3000")
     API_BASE_URL: str = Field(default="http://localhost:8000")
-    ALLOWED_ORIGINS: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
+    ALLOWED_ORIGINS: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001,http://localhost:3002,http://127.0.0.1:3002,http://localhost:3003,http://127.0.0.1:3003,http://localhost:3004,http://127.0.0.1:3004"
+    )
     DEFAULT_TIMEZONE: str = Field(default="Asia/Kolkata")
     DEFAULT_CURRENCY: str = Field(default="INR")
     DEFAULT_LANGUAGE: str = Field(default="en")
@@ -37,7 +39,7 @@ class Settings(BaseSettings):
     JWT_SECRET: str = Field(default="dev-insecure-jwt-secret-key-change-in-production")
     JWT_ALGORITHM: str = Field(default="HS256")
     ACCESS_TOKEN_TTL_MINUTES: int = Field(default=15)
-    REFRESH_TOKEN_TTL_DAYS: int = Field(default=7)
+    REFRESH_TOKEN_TTL_DAYS: int = Field(default=30)
     COOKIE_DOMAIN: str = Field(default="localhost")
     COOKIE_SECURE: bool = Field(default=False)
     OTP_TTL_SECONDS: int = Field(default=300)
@@ -93,6 +95,17 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> List[str]:
         return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+
+    def validate_production_security(self) -> None:
+        """Fail fast if insecure development defaults are left enabled in production."""
+        if self.APP_ENV.lower() != "production":
+            return
+        if "dev-insecure" in self.SECRET_KEY or len(self.SECRET_KEY) < 32:
+            raise ValueError("SECRET_KEY must be a secure 32+ character secret in production.")
+        if "dev-insecure" in self.JWT_SECRET or len(self.JWT_SECRET) < 32:
+            raise ValueError("JWT_SECRET must be a secure 32+ character secret in production.")
+        if not self.COOKIE_SECURE:
+            raise ValueError("COOKIE_SECURE must be True in production.")
 
 
 @lru_cache()

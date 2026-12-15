@@ -509,11 +509,10 @@ export default function CustomerAccountPage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab("bookings")}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-                    activeTab === "bookings"
-                      ? "bg-primary text-primary-foreground shadow-subtle"
-                      : "bg-card border border-border text-muted-foreground hover:text-foreground"
-                  }`}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${activeTab === "bookings"
+                    ? "bg-primary text-primary-foreground shadow-subtle"
+                    : "bg-card border border-border text-muted-foreground hover:text-foreground"
+                    }`}
                 >
                   <Calendar className="w-4 h-4" />
                   <span>My Bookings &amp; Tracker</span>
@@ -521,11 +520,10 @@ export default function CustomerAccountPage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab("wallet")}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-                    activeTab === "wallet"
-                      ? "bg-primary text-primary-foreground shadow-subtle"
-                      : "bg-card border border-border text-muted-foreground hover:text-foreground"
-                  }`}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${activeTab === "wallet"
+                    ? "bg-primary text-primary-foreground shadow-subtle"
+                    : "bg-card border border-border text-muted-foreground hover:text-foreground"
+                    }`}
                 >
                   <Wallet className="w-4 h-4" />
                   <span>Wallet &amp; Coupons</span>
@@ -533,11 +531,10 @@ export default function CustomerAccountPage() {
                 <button
                   type="button"
                   onClick={() => setActiveTab("profile")}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${
-                    activeTab === "profile"
-                      ? "bg-primary text-primary-foreground shadow-subtle"
-                      : "bg-card border border-border text-muted-foreground hover:text-foreground"
-                  }`}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all ${activeTab === "profile"
+                    ? "bg-primary text-primary-foreground shadow-subtle"
+                    : "bg-card border border-border text-muted-foreground hover:text-foreground"
+                    }`}
                 >
                   <User className="w-4 h-4" />
                   <span>Profile &amp; Photo</span>
@@ -575,11 +572,10 @@ export default function CustomerAccountPage() {
                         key={key}
                         type="button"
                         onClick={() => setBookingFilter(key)}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
-                          bookingFilter === key
-                            ? "bg-primary text-primary-foreground border-primary"
-                            : "bg-card border-border text-muted-foreground hover:text-foreground"
-                        }`}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors ${bookingFilter === key
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-card border-border text-muted-foreground hover:text-foreground"
+                          }`}
                       >
                         {label}
                       </button>
@@ -638,15 +634,14 @@ export default function CustomerAccountPage() {
                                   {appt.booking_reference}
                                 </span>
                                 <span
-                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                                    isCancelled
-                                      ? "bg-rose-500/15 text-rose-700 dark:text-rose-400"
-                                      : appt.status === "completed"
+                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${isCancelled
+                                    ? "bg-rose-500/15 text-rose-700 dark:text-rose-400"
+                                    : appt.status === "completed"
                                       ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
                                       : appt.status === "pending_payment"
-                                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                      : "bg-primary/15 text-primary"
-                                  }`}
+                                        ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                        : "bg-primary/15 text-primary"
+                                    }`}
                                 >
                                   {appt.status_label}
                                 </span>
@@ -714,24 +709,22 @@ export default function CustomerAccountPage() {
                             </div>
 
                             <div
-                              className={`grid gap-2 ${
-                                appt.tracking_steps.length === 2
-                                  ? "grid-cols-2"
-                                  : "grid-cols-2 sm:grid-cols-5"
-                              }`}
+                              className={`grid gap-2 ${appt.tracking_steps.length === 2
+                                ? "grid-cols-2"
+                                : "grid-cols-2 sm:grid-cols-5"
+                                }`}
                             >
                               {appt.tracking_steps.map((step) => (
                                 <div
                                   key={step.key}
-                                  className={`rounded-xl border p-3 text-xs transition-all ${
-                                    step.current
-                                      ? isCancelled
-                                        ? "border-rose-500/40 bg-rose-500/10"
-                                        : "border-primary bg-primary/10 ring-1 ring-primary/30"
-                                      : step.completed
+                                  className={`rounded-xl border p-3 text-xs transition-all ${step.current
+                                    ? isCancelled
+                                      ? "border-rose-500/40 bg-rose-500/10"
+                                      : "border-primary bg-primary/10 ring-1 ring-primary/30"
+                                    : step.completed
                                       ? "border-emerald-500/30 bg-emerald-500/5"
                                       : "border-border bg-background/60 opacity-65"
-                                  }`}
+                                    }`}
                                 >
                                   <div className="flex items-center gap-1.5 font-bold">
                                     {step.completed ? (
@@ -739,9 +732,8 @@ export default function CustomerAccountPage() {
                                         <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                                       ) : (
                                         <CheckCircle2
-                                          className={`w-3.5 h-3.5 shrink-0 ${
-                                            step.current ? "text-primary animate-pulse" : "text-emerald-600"
-                                          }`}
+                                          className={`w-3.5 h-3.5 shrink-0 ${step.current ? "text-primary animate-pulse" : "text-emerald-600"
+                                            }`}
                                         />
                                       )
                                     ) : (
@@ -828,7 +820,7 @@ export default function CustomerAccountPage() {
                       <div className="text-4xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
                         ₹{Number(displayBalance).toLocaleString("en-IN")}
                       </div>
-                      <p className="text-xs text-emerald-800/80 dark:text-emerald-200/80 mt-1">
+                      <p className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 mt-1">
                         Tick the &ldquo;Apply Wallet Credit&rdquo; box during booking checkout to
                         deduct your balance directly from the appointment price.
                       </p>
@@ -901,9 +893,8 @@ export default function CustomerAccountPage() {
                                 </span>
                               </div>
                               <span
-                                className={`font-mono font-extrabold ${
-                                  isCredit ? "text-emerald-600" : "text-rose-600"
-                                }`}
+                                className={`font-mono font-extrabold ${isCredit ? "text-emerald-600" : "text-rose-600"
+                                  }`}
                               >
                                 {isCredit ? `+₹${tx.amount}` : `-₹${Math.abs(amt).toFixed(2)}`}
                               </span>
@@ -1002,11 +993,10 @@ export default function CustomerAccountPage() {
 
                   {profileMessage && (
                     <div
-                      className={`p-3.5 rounded-xl text-xs font-semibold border ${
-                        profileMessage.type === "ok"
-                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
-                          : "bg-destructive/10 border-destructive/20 text-destructive"
-                      }`}
+                      className={`p-3.5 rounded-xl text-xs font-semibold border ${profileMessage.type === "ok"
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                        : "bg-destructive/10 border-destructive/20 text-destructive"
+                        }`}
                     >
                       {profileMessage.text}
                     </div>

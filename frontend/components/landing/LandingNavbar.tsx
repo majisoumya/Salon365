@@ -2,14 +2,17 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { MapPin, Menu, User, Wallet, X } from "lucide-react";
+import { LocateFixed, MapPin, Menu, User, Wallet, X } from "lucide-react";
 import { BranchSummary, formatInr } from "./types";
 
 interface LandingNavbarProps {
   salonName: string;
   branches: BranchSummary[];
   selectedBranchId: string;
+  nearestBranchId?: string;
+  locatingBranch?: boolean;
   onSelectBranch: (id: string) => void;
+  onDetectNearestBranch?: () => void;
   hasExperts: boolean;
   bookingHref: string;
   onBookClick: (e: React.MouseEvent, targetUrl: string) => void;
@@ -22,7 +25,10 @@ export function LandingNavbar({
   salonName,
   branches,
   selectedBranchId,
+  nearestBranchId,
+  locatingBranch,
   onSelectBranch,
+  onDetectNearestBranch,
   hasExperts,
   bookingHref,
   onBookClick,
@@ -110,21 +116,33 @@ export function LandingNavbar({
 
           {/* Right Actions */}
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            {branches.length > 1 && (
-              <div className="hidden xl:flex items-center gap-1.5 rounded-full border border-[#E8DFD5] bg-white px-3 py-1.5 text-xs">
-                <MapPin className="w-3.5 h-3.5 text-[#B87C76]" />
+            {branches.length > 0 && (
+              <div className="hidden md:flex items-center gap-1.5 rounded-full border border-[#E8DFD5] bg-white px-3 py-1.5 text-xs">
+                <MapPin className="w-3.5 h-3.5 text-[#B87C76] shrink-0" />
                 <select
                   aria-label="Select salon branch"
                   value={selectedBranchId}
                   onChange={(e) => onSelectBranch(e.target.value)}
-                  className="bg-transparent text-xs font-medium text-[#231F20] focus:outline-none cursor-pointer"
+                  className="bg-transparent text-xs font-medium text-[#231F20] focus:outline-none cursor-pointer max-w-[170px]"
                 >
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.name}
+                      {b.name}{nearestBranchId === b.id ? " (Nearest)" : ""}
                     </option>
                   ))}
                 </select>
+                {onDetectNearestBranch && branches.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onDetectNearestBranch}
+                    disabled={locatingBranch}
+                    title="Use my location to select nearest branch"
+                    aria-label="Detect nearest branch"
+                    className="p-0.5 text-[#7A6F6A] hover:text-[#B87C76] transition-colors disabled:opacity-50"
+                  >
+                    <LocateFixed className={`w-3.5 h-3.5 ${locatingBranch ? "animate-pulse text-[#B87C76]" : ""}`} />
+                  </button>
+                )}
               </div>
             )}
 
@@ -180,7 +198,7 @@ export function LandingNavbar({
         {/* Mobile Drawer */}
         {mobileOpen && (
           <div className="lg:hidden border-t border-[#E8DFD5] bg-[#FAF7F2] px-4 py-5 space-y-4">
-            {branches.length > 1 && (
+            {branches.length > 0 && (
               <div className="flex items-center gap-2 rounded-lg border border-[#E8DFD5] bg-white px-3 py-2.5">
                 <MapPin className="w-4 h-4 text-[#B87C76] shrink-0" />
                 <select
@@ -191,10 +209,22 @@ export function LandingNavbar({
                 >
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.name} — {b.city}
+                      {b.name} — {b.city}{nearestBranchId === b.id ? " (Nearest)" : ""}
                     </option>
                   ))}
                 </select>
+                {onDetectNearestBranch && branches.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onDetectNearestBranch}
+                    disabled={locatingBranch}
+                    title="Use my location to select nearest branch"
+                    aria-label="Detect nearest branch"
+                    className="p-1 text-[#7A6F6A] hover:text-[#B87C76] transition-colors shrink-0 disabled:opacity-50"
+                  >
+                    <LocateFixed className={`w-4 h-4 ${locatingBranch ? "animate-pulse text-[#B87C76]" : ""}`} />
+                  </button>
+                )}
               </div>
             )}
 

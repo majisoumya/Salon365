@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 
 import httpx
@@ -28,6 +28,10 @@ def _scalar_res(val):
     m = MagicMock()
     m.scalar_one_or_none.return_value = val
     m.scalar_one.return_value = val
+    s = MagicMock()
+    s.first.return_value = val
+    s.all.return_value = [val] if val is not None else []
+    m.scalars.return_value = s
     return m
 
 
@@ -37,6 +41,12 @@ def _scalars_res(items):
     s.all.return_value = items
     m.scalars.return_value = s
     return m
+
+
+@pytest.fixture(autouse=True)
+def _disable_real_smtp_in_customer_tests():
+    with patch("app.services.password_reset_service.PasswordResetService._send_smtp_email_sync", return_value=False):
+        yield
 
 
 @pytest.mark.asyncio

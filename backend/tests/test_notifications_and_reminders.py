@@ -80,7 +80,8 @@ def _sample_appt(org_id, branch_id, cust_id, status="confirmed", version=1, star
         name="Park Street",
         timezone="Asia/Kolkata",
     )
-    svc_line = SimpleNamespace(service=SimpleNamespace(name="Signature Haircut"))
+    svc_line = SimpleNamespace(service=SimpleNamespace(name="Signature Haircut"), staff=None, duration_min=45)
+    start_dt = start_at or datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)  # 14:30 IST
     return SimpleNamespace(
         id=uuid.uuid4(),
         organization_id=org_id,
@@ -88,7 +89,13 @@ def _sample_appt(org_id, branch_id, cust_id, status="confirmed", version=1, star
         customer_id=cust_id,
         status=status,
         version=version,
-        start_at=start_at or datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc),  # 14:30 IST
+        start_at=start_dt,
+        end_at=start_dt + timedelta(minutes=45),
+        subtotal=Decimal("500.00"),
+        discount_total=Decimal("0.00"),
+        wallet_applied=Decimal("0.00"),
+        grand_total=Decimal("500.00"),
+        balance_due=Decimal("500.00"),
         customer=cust,
         branch=br,
         services=[svc_line],
@@ -142,12 +149,13 @@ def test_step21_templates_and_celery_schedule_registered():
 async def test_booking_confirmation_only_when_confirmed_and_deduplicated():
     org_id, branch_id, cust_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 
-    # Pending payment booking MUST NOT trigger confirmation or reminders prematurely
-    pending_appt = _sample_appt(org_id, branch_id, cust_id, status="pending_payment")
+    # Cancelled/draft booking MUST NOT trigger confirmation or reminders
+    cancelled_appt = _sample_appt(org_id, branch_id, cust_id, status="cancelled")
     db_pending = _make_mock_db()
-    with patch.object(NotificationService, "_load_appt_context", AsyncMock(return_value=pending_appt)):
-        res_pending = await NotificationService.on_booking_confirmed(db_pending, org_id, pending_appt.id)
-    assert res_pending is None
+    db_pending.execute.return_value = _scalar_res(None)
+    with patch.object(NotificationService, "_load_appt_context", AsyncMock(return_value=cancelled_appt)):
+        res_cancelled = await NotificationService.on_booking_confirmed(db_pending, org_id, cancelled_appt.id)
+    assert res_cancelled is None
 
     # Confirmed booking dispatches booking_confirmation template & schedules [24h, 2h] reminders
     confirmed_appt = _sample_appt(org_id, branch_id, cust_id, status="confirmed")

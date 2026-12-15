@@ -9,19 +9,20 @@ Handles:
 """
 
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional, Set
 from zoneinfo import ZoneInfo
 import asyncpg
-from fastapi import status
+from fastapi import BackgroundTasks, status
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
+from app.core.cache import cached_fetch, commit_and_invalidate, is_cacheable_db, user_scope_key
 from app.core.deps import enforce_branch_access, resolve_allowed_branch_ids
 from app.core.errors import AppException, NotFoundError, SlotUnavailableError
 from app.db.base import generate_uuid
@@ -49,6 +50,27 @@ from app.schemas.pricing import QuoteRequest, QuoteRequestItem
 from app.services.pricing_service import PricingService
 
 logger = logging.getLogger(__name__)
+_LAST_HOLD_PURGE_AT: float = 0.0
+
+
+async def _dispatch_booking_confirmed_background(
+    organization_id: uuid.UUID,
+    appointment_id: uuid.UUID,
+) -> None:
+    """Runs post-booking WhatsApp/Email/Reminder dispatch outside the HTTP response path."""
+    try:
+        from app.db.session import get_sessionmaker
+        from app.services.notifications.notification_service import NotificationService
+
+        session_factory = get_sessionmaker()
+        async with session_factory() as bg_db:
+            await NotificationService.on_booking_confirmed(
+                db=bg_db,
+                organization_id=organization_id,
+                appointment_id=appointment_id,
+            )
+    except Exception as exc:
+        logger.warning("Failed background booking confirmation notification: %s", exc)
 
 
 class BookingService:
@@ -284,6 +306,13 @@ class BookingService:
         now_utc: Optional[datetime] = None,
     ) -> None:
         """Marks TTL-expired checkout holds as cancelled so PostgreSQL GiST constraints stop blocking them."""
+        global _LAST_HOLD_PURGE_AT
+        if now_utc is None and is_cacheable_db(db):
+            mono_now = time.monotonic()
+            if mono_now - _LAST_HOLD_PURGE_AT < 30.0:
+                return
+            _LAST_HOLD_PURGE_AT = mono_now
+
         ts = now_utc or datetime.now(timezone.utc)
         await db.execute(
             update(DBAppointmentService)
@@ -322,6 +351,7 @@ class BookingService:
         organization_id: uuid.UUID,
         data: AppointmentCreate,
         user: UserSummary,
+        background_tasks: Optional[BackgroundTasks] = None,
     ) -> AppointmentDetailResponse:
         """
         Atomically creates a new booking with service lines and status history.
@@ -574,14 +604,21 @@ class BookingService:
             db=db, organization_id=organization_id, appointment_id=appointment.id
         )
         if isinstance(db, AsyncSession) and detail.status == "confirmed":
-            try:
-                from app.services.notifications.notification_service import NotificationService
-
-                await NotificationService.on_booking_confirmed(
-                    db=db, organization_id=organization_id, appointment_id=detail.id
+            if background_tasks is not None:
+                background_tasks.add_task(
+                    _dispatch_booking_confirmed_background,
+                    organization_id,
+                    detail.id,
                 )
-            except Exception as exc:
-                logger.warning("Failed booking confirmation notification: %s", exc)
+            else:
+                try:
+                    from app.services.notifications.notification_service import NotificationService
+
+                    await NotificationService.on_booking_confirmed(
+                        db=db, organization_id=organization_id, appointment_id=detail.id
+                    )
+                except Exception as exc:
+                    logger.warning("Failed booking confirmation notification: %s", exc)
         return detail
 
     @staticmethod
@@ -599,6 +636,7 @@ class BookingService:
         # Fetch and lock appointment row
         res = await db.execute(
             select(Appointment)
+            .options(selectinload(Appointment.services))
             .where(
                 Appointment.id == appointment_id,
                 Appointment.organization_id == organization_id,
@@ -706,6 +744,7 @@ class BookingService:
         """Transitions appointment lifecycle status and updates occupied range constraints."""
         res = await db.execute(
             select(Appointment)
+            .options(selectinload(Appointment.services))
             .where(
                 Appointment.id == appointment_id,
                 Appointment.organization_id == organization_id,
@@ -723,9 +762,19 @@ class BookingService:
             else "appointments.status"
         )
         enforce_branch_access(user, req_perm, appointment.branch_id)
+        await BookingService._enforce_stylist_own_appointment(db, organization_id, user, appointment)
 
         old_status = appointment.status
         new_status = data.status
+
+        if new_status in {"cancelled", "no_show"} and user is not None and not user.has_permission(
+            "appointments.write", branch_id=appointment.branch_id
+        ):
+            raise AppException(
+                "PERMISSION_DENIED",
+                "Cancelling or marking no-show requires 'appointments.write' permission.",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
 
         # Validate state machine transition
         if new_status == old_status:
@@ -873,6 +922,13 @@ class BookingService:
         """Queries appointments with filtering, search and eager relationship loading."""
         enforce_branch_access(user, "appointments.read", branch_id)
         allowed_branches = resolve_allowed_branch_ids(user, "appointments.read")
+        is_stylist_only, own_staff_id = await BookingService._resolve_stylist_scope(
+            db, organization_id, user
+        )
+        if is_stylist_only:
+            if own_staff_id is None:
+                return []
+            staff_id = own_staff_id
         cache_key = (
             f"appts:list:{organization_id}:{user_scope_key(user)}:{branch_id}:{customer_id}:"
             f"{staff_id}:{status_filter}:{search}:{start_date}:{end_date}:{limit}:{offset}"
@@ -892,9 +948,12 @@ class BookingService:
                 end_date=end_date,
                 limit=limit,
                 offset=offset,
+                mask_customer_pii=(
+                    user is not None and not user.has_permission("customers.read", branch_id=branch_id)
+                ),
             )
 
-        return await cached_fetch(db, cache_key, 15.0, _load)
+        return await cached_fetch(db, cache_key, 45.0, _load)
 
     @staticmethod
     async def _query_appointments(
@@ -910,6 +969,8 @@ class BookingService:
         end_date: Optional[datetime],
         limit: int,
         offset: int,
+        mask_customer_pii: bool = False,
+        exclude_unconfirmed: bool = False,
     ) -> List[AppointmentSummaryResponse]:
 
         query = (
@@ -931,6 +992,8 @@ class BookingService:
             query = query.where(Appointment.customer_id == customer_id)
         if status_filter:
             query = query.where(Appointment.status == status_filter)
+        elif exclude_unconfirmed:
+            query = query.where(Appointment.status != "pending_payment")
         if start_date:
             query = query.where(Appointment.start_at >= start_date)
         if end_date:
@@ -988,7 +1051,7 @@ class BookingService:
                     branch_name=a.branch.name if a.branch else None,
                     customer_id=a.customer_id,
                     customer_name=a.customer.full_name if a.customer else None,
-                    customer_phone=a.customer.phone_e164 if a.customer else None,
+                    customer_phone=None if mask_customer_pii else (a.customer.phone_e164 if a.customer else None),
                     status=a.status,
                     source=a.source,
                     start_at=a.start_at,
@@ -1037,8 +1100,57 @@ class BookingService:
         if not appointment:
             raise NotFoundError(f"Appointment '{appointment_id}' not found.")
         enforce_branch_access(user, "appointments.read", appointment.branch_id)
+        await BookingService._enforce_stylist_own_appointment(db, organization_id, user, appointment)
 
-        return BookingService._format_detail(appointment)
+        detail = BookingService._format_detail(appointment)
+        if user is not None and not user.has_permission("customers.read", branch_id=appointment.branch_id):
+            detail.customer_phone = None
+        return detail
+
+    @staticmethod
+    async def _resolve_stylist_scope(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user: Optional[UserSummary],
+    ) -> tuple[bool, Optional[uuid.UUID]]:
+        if (
+            user is None
+            or user.is_owner
+            or user.has_role("branch_manager")
+            or user.has_role("receptionist")
+            or user.has_permission("appointments.write")
+        ):
+            return False, None
+        staff_id = (
+            await db.execute(
+                select(Staff.id).where(
+                    Staff.organization_id == organization_id,
+                    Staff.user_id == user.id,
+                    Staff.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        return True, staff_id
+
+    @staticmethod
+    async def _enforce_stylist_own_appointment(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user: Optional[UserSummary],
+        appointment: Appointment,
+    ) -> None:
+        is_stylist_only, own_staff_id = await BookingService._resolve_stylist_scope(
+            db, organization_id, user
+        )
+        if not is_stylist_only:
+            return
+        assigned_staff_ids = {s.staff_id for s in (appointment.services or [])}
+        if own_staff_id is None or own_staff_id not in assigned_staff_ids:
+            raise AppException(
+                code="PERMISSION_DENIED",
+                message="Stylists can only view or update their own assigned appointments.",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
 
     @staticmethod
     def _format_detail(a: Appointment) -> AppointmentDetailResponse:
@@ -1106,3 +1218,118 @@ class BookingService:
             created_at=a.created_at,
             updated_at=a.updated_at,
         )
+
+    @staticmethod
+    async def get_stylist_notifications(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user: UserSummary,
+        branch_id: Optional[uuid.UUID] = None,
+        limit: int = 40,
+    ) -> List[dict]:
+        """
+        Returns real appointment event notifications (new confirmed/walk-in bookings,
+        reschedules, cancellations) strictly scoped to the authenticated stylist's own staff profile.
+        """
+        enforce_branch_access(user, "appointments.read", branch_id)
+        cache_key = f"appts:notif:{organization_id}:{user.id}:{branch_id or 'all'}:{limit}"
+
+        async def _load_notif() -> List[dict]:
+            return await BookingService._compute_stylist_notifications(
+                db=db,
+                organization_id=organization_id,
+                user=user,
+                branch_id=branch_id,
+                limit=limit,
+            )
+
+        return await cached_fetch(db, cache_key, 20.0, _load_notif)
+
+    @staticmethod
+    async def _compute_stylist_notifications(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user: UserSummary,
+        branch_id: Optional[uuid.UUID] = None,
+        limit: int = 40,
+    ) -> List[dict]:
+        staff_id = (
+            await db.execute(
+                select(Staff.id).where(
+                    Staff.organization_id == organization_id,
+                    Staff.user_id == user.id,
+                    Staff.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if not staff_id:
+            return []
+
+        stmt = (
+            select(AppointmentStatusHistory, Appointment)
+            .join(Appointment, Appointment.id == AppointmentStatusHistory.appointment_id)
+            .join(DBAppointmentService, DBAppointmentService.appointment_id == Appointment.id)
+            .options(
+                selectinload(Appointment.customer),
+                selectinload(Appointment.services).selectinload(DBAppointmentService.service),
+            )
+            .where(
+                Appointment.organization_id == organization_id,
+                Appointment.status != "expired",
+                DBAppointmentService.staff_id == staff_id,
+            )
+        )
+        if branch_id:
+            stmt = stmt.where(Appointment.branch_id == branch_id)
+
+        stmt = stmt.order_by(AppointmentStatusHistory.created_at.desc()).limit(limit)
+        rows = (await db.execute(stmt)).all()
+
+        events: List[dict] = []
+        seen_ids: set = set()
+        for hist, appt in rows:
+            if hist.id in seen_ids:
+                continue
+            seen_ids.add(hist.id)
+
+            cust_name = appt.customer.full_name if appt.customer else "Guest"
+            svc_name = (
+                appt.services[0].service.name
+                if appt.services and appt.services[0].service
+                else "Salon Service"
+            )
+            src_label = "Walk-in" if appt.source == "walk_in" else (appt.source or "Online").replace("_", " ").title()
+
+            if hist.to_status == "confirmed" and hist.from_status in (None, "pending_payment"):
+                ev_type = "new_assignment"
+                title = f"New {src_label} Appointment"
+                msg = f"{cust_name} booked {svc_name}."
+            elif hist.to_status == "cancelled":
+                ev_type = "cancelled"
+                title = "Appointment Cancelled"
+                msg = f"{cust_name} ({svc_name}) was cancelled."
+            elif "reschedul" in (hist.reason or "").lower():
+                ev_type = "rescheduled"
+                title = "Appointment Rescheduled"
+                msg = f"{cust_name} ({svc_name}) was rescheduled."
+            else:
+                ev_type = f"status_{hist.to_status}"
+                title = f"Status: {hist.to_status.replace('_', ' ').title()}"
+                msg = f"{cust_name} ({svc_name}) — {hist.reason or hist.to_status.replace('_', ' ')}."
+
+            events.append(
+                {
+                    "id": str(hist.id),
+                    "appointment_id": str(appt.id),
+                    "event_type": ev_type,
+                    "title": title,
+                    "message": msg,
+                    "source": appt.source,
+                    "status": appt.status,
+                    "customer_name": cust_name,
+                    "service_name": svc_name,
+                    "start_at": appt.start_at.isoformat() if appt.start_at else None,
+                    "created_at": hist.created_at.isoformat() if hist.created_at else None,
+                }
+            )
+        return events

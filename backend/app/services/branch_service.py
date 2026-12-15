@@ -136,6 +136,12 @@ class BranchService:
         if (await db.execute(slug_stmt)).scalar_one_or_none():
             slug = f"{slug}-{str(uuid.uuid4())[:4]}"
 
+        source_branch = None
+        if data.clone_from_branch_id:
+            source_branch = await BranchService.get_branch(
+                db, data.clone_from_branch_id, organization_id
+            )
+
         new_branch = Branch(
             organization_id=organization_id,
             name=data.name.strip(),
@@ -151,18 +157,59 @@ class BranchService:
         db.add(new_branch)
         await db.flush()
 
-        # Seed standard 7-day operating hours
-        # Mon-Sat: 09:00 - 20:00, Sun: 10:00 - 19:00
-        for weekday in range(7):
-            is_sunday = weekday == 6
-            hours_row = BranchHours(
-                branch_id=new_branch.id,
-                weekday=weekday,
-                open_time=time(10, 0) if is_sunday else time(9, 0),
-                close_time=time(19, 0) if is_sunday else time(20, 0),
-                is_closed=False,
+        if source_branch:
+            if source_branch.hours:
+                for h in source_branch.hours:
+                    db.add(
+                        BranchHours(
+                            branch_id=new_branch.id,
+                            weekday=h.weekday,
+                            open_time=h.open_time,
+                            close_time=h.close_time,
+                            is_closed=h.is_closed,
+                        )
+                    )
+            else:
+                for weekday in range(7):
+                    is_sunday = weekday == 6
+                    db.add(
+                        BranchHours(
+                            branch_id=new_branch.id,
+                            weekday=weekday,
+                            open_time=time(10, 0) if is_sunday else time(9, 0),
+                            close_time=time(19, 0) if is_sunday else time(20, 0),
+                            is_closed=False,
+                        )
+                    )
+
+            source_settings_stmt = select(BusinessSetting).where(
+                BusinessSetting.organization_id == organization_id,
+                BusinessSetting.branch_id == source_branch.id,
             )
-            db.add(hours_row)
+            source_settings = (await db.execute(source_settings_stmt)).scalars().all()
+            for s in source_settings:
+                db.add(
+                    BusinessSetting(
+                        organization_id=organization_id,
+                        branch_id=new_branch.id,
+                        key=s.key,
+                        value=s.value,
+                        updated_by_user_id=actor_user.id,
+                    )
+                )
+        else:
+            # Seed standard 7-day operating hours
+            # Mon-Sat: 09:00 - 20:00, Sun: 10:00 - 19:00
+            for weekday in range(7):
+                is_sunday = weekday == 6
+                hours_row = BranchHours(
+                    branch_id=new_branch.id,
+                    weekday=weekday,
+                    open_time=time(10, 0) if is_sunday else time(9, 0),
+                    close_time=time(19, 0) if is_sunday else time(20, 0),
+                    is_closed=False,
+                )
+                db.add(hours_row)
 
         # Audit
         audit = AuditLog(
@@ -178,6 +225,7 @@ class BranchService:
                 "code": new_branch.code,
                 "city": new_branch.city,
                 "timezone": new_branch.timezone,
+                **({"cloned_from_branch_id": str(source_branch.id)} if source_branch else {}),
             },
             ip_address=ip_address,
             user_agent=user_agent,
@@ -250,6 +298,60 @@ class BranchService:
 
         await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
         return await BranchService.get_branch(db, branch_id, organization_id)
+
+    @staticmethod
+    async def delete_branch(
+        db: AsyncSession,
+        branch_id: uuid.UUID,
+        organization_id: uuid.UUID,
+        actor_user: UserSummary,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> None:
+        """Soft-deletes/archives a branch (preventing deletion of the last remaining branch)."""
+        from datetime import datetime, timezone
+        from sqlalchemy import func
+
+        branch = await BranchService.get_branch(db, branch_id, organization_id)
+
+        remaining_stmt = select(func.count(Branch.id)).where(
+            Branch.organization_id == organization_id,
+            Branch.deleted_at.is_(None),
+        )
+        remaining_count = int((await db.execute(remaining_stmt)).scalar_one() or 0)
+        if remaining_count <= 1:
+            raise AppException(
+                code="CANNOT_DELETE_LAST_BRANCH",
+                message="Cannot delete the last remaining branch of the organization.",
+                status_code=400,
+            )
+
+        before_state = {
+            "name": branch.name,
+            "code": branch.code,
+            "is_active": branch.is_active,
+        }
+        suffix = f"-del-{str(branch.id)[:6]}"
+        branch.deleted_at = datetime.now(timezone.utc)
+        branch.is_active = False
+        branch.code = f"{branch.code[:40]}{suffix}"
+        branch.public_slug = f"{branch.public_slug[:88]}{suffix}"
+
+        audit = AuditLog(
+            organization_id=organization_id,
+            branch_id=branch_id,
+            actor_type="user",
+            actor_id=str(actor_user.id),
+            action="branch.deleted",
+            entity_type="branch",
+            entity_id=str(branch_id),
+            before_state=before_state,
+            after_state={"deleted_at": branch.deleted_at.isoformat(), "is_active": False},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        db.add(audit)
+        await commit_and_invalidate(db, "public:", "dashboard:", "settings:", "availability:", "branch:")
 
     @staticmethod
     async def set_branch_hours(

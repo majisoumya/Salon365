@@ -12,6 +12,7 @@ from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
 from app.core.errors import AppException
 from app.models.audit import AuditLog
 from app.models.catalog import BranchService, Service, ServiceCategory
+from app.models.identity import Role, User, UserBranchRole
 from app.models.staff import Staff, StaffLeave, StaffSchedule, StaffService as StaffServiceModel
 from app.models.tenancy import Branch
 from app.schemas.auth import UserSummary
@@ -20,8 +21,11 @@ from app.schemas.staff import (
     ScheduleItem,
     ScheduleResponse,
     StaffAssignedServiceResponse,
+    StaffBranchAssignmentItem,
     StaffCreate,
     StaffDetailResponse,
+    StaffDirectoryItem,
+    StaffDirectoryResponse,
     StaffLeaveCreate,
     StaffLeaveResponse,
     StaffLeaveUpdate,
@@ -1002,4 +1006,401 @@ class StaffManagementService:
             f"public:staff:{branch_identifier}:{branch_service_id or 'all'}",
             60.0,
             _load,
+        )
+
+    @staticmethod
+    async def list_staff_directory(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user: UserSummary,
+        branch_id: Optional[uuid.UUID] = None,
+        role: Optional[str] = None,
+        account_status: Optional[str] = None,
+        employment_status: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> StaffDirectoryResponse:
+        """
+        Unified role-based staff directory returning Branch Managers, Receptionists, and Stylists
+        within the user's authorized organization and branch scope.
+        """
+        if branch_id is not None:
+            StaffManagementService._verify_branch_scope(user, branch_id)
+
+        cache_key = (
+            f"staff:dir:{organization_id}:{user_scope_key(user)}:{branch_id or 'all'}:"
+            f"{role or 'all'}:{account_status or 'all'}:{employment_status or 'all'}:"
+            f"{search or ''}:{limit}:{offset}"
+        )
+
+        async def _load() -> StaffDirectoryResponse:
+            return await StaffManagementService._compute_staff_directory(
+                db=db,
+                organization_id=organization_id,
+                user=user,
+                branch_id=branch_id,
+                role=role,
+                account_status=account_status,
+                employment_status=employment_status,
+                search=search,
+                limit=limit,
+                offset=offset,
+            )
+
+        return await cached_fetch(db, cache_key, 60.0, _load)
+
+    @staticmethod
+    async def _compute_staff_directory(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user: UserSummary,
+        branch_id: Optional[uuid.UUID] = None,
+        role: Optional[str] = None,
+        account_status: Optional[str] = None,
+        employment_status: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> StaffDirectoryResponse:
+
+        allowed_branches: Optional[Set[uuid.UUID]] = None
+        if not user.is_owner and "*" not in user.permissions:
+            has_org_wide = any(r.branch_id is None for r in user.roles)
+            if not has_org_wide:
+                allowed_branches = {r.branch_id for r in user.roles if r.branch_id is not None}
+                if not allowed_branches:
+                    return StaffDirectoryResponse(
+                        items=[],
+                        total=0,
+                        counts_by_role={"all": 0, "stylist": 0, "receptionist": 0, "branch_manager": 0},
+                        limit=limit,
+                        offset=offset,
+                    )
+
+        # 1. Load Branch lookup map + Staff rows (with schedules, leaves, services)
+        branch_res = await db.execute(
+            select(Branch).where(Branch.organization_id == organization_id)
+        )
+        branch_name_map: Dict[uuid.UUID, str] = {
+            b.id: b.name for b in branch_res.scalars().all()
+        }
+
+        staff_res = await db.execute(
+            select(Staff)
+            .options(
+                selectinload(Staff.branch),
+                selectinload(Staff.schedules),
+                selectinload(Staff.leave_records),
+                selectinload(Staff.staff_services),
+            )
+            .where(
+                Staff.organization_id == organization_id,
+                Staff.deleted_at.is_(None),
+            )
+        )
+        staff_rows = list(staff_res.scalars().all())
+        staff_by_user_id: Dict[uuid.UUID, Staff] = {
+            st.user_id: st for st in staff_rows if st.user_id is not None
+        }
+
+        # 2. Load all Users with branch roles in this organization
+        user_res = await db.execute(
+            select(User)
+            .options(
+                selectinload(User.branch_roles).selectinload(UserBranchRole.role),
+            )
+            .where(
+                User.organization_id == organization_id,
+                User.deleted_at.is_(None),
+            )
+        )
+        users = list(user_res.scalars().all())
+
+        is_org_privileged = user.is_owner or "*" in user.permissions
+        role_priority = (
+            {"branch_manager": 0, "receptionist": 1, "stylist": 2}
+            if is_org_privileged
+            else {"receptionist": 1, "stylist": 2}
+        )
+        entries: List[StaffDirectoryItem] = []
+
+        def _format_schedules(st_obj: Optional[Staff]) -> List[ScheduleResponse]:
+            if not st_obj or not st_obj.schedules:
+                return []
+            return [
+                ScheduleResponse(
+                    id=sc.id,
+                    staff_id=sc.staff_id,
+                    weekday=sc.weekday,
+                    start_time=sc.start_time.strftime("%H:%M"),
+                    end_time=sc.end_time.strftime("%H:%M"),
+                    kind=sc.kind,
+                    valid_from=sc.valid_from,
+                    valid_to=sc.valid_to,
+                )
+                for sc in sorted(st_obj.schedules, key=lambda x: (x.weekday, x.start_time))
+            ]
+
+        def _format_leaves(st_obj: Optional[Staff]) -> List[StaffLeaveResponse]:
+            if not st_obj or not st_obj.leave_records:
+                return []
+            return [
+                StaffLeaveResponse.model_validate(lv)
+                for lv in sorted(st_obj.leave_records, key=lambda x: x.start_time, reverse=True)
+            ]
+
+        seen_user_ids: Set[uuid.UUID] = set()
+
+        for u in users:
+            op_assignments = [
+                ubr
+                for ubr in (u.branch_roles or [])
+                if ubr.role and ubr.role.name in role_priority
+            ]
+            if not op_assignments:
+                continue
+
+            # Determine primary operational role
+            op_assignments.sort(key=lambda ubr: role_priority.get(ubr.role.name, 99))
+            primary_role = op_assignments[0].role.name
+
+            # Branch scope check
+            assigned_branches = [
+                StaffBranchAssignmentItem(
+                    branch_id=ubr.branch_id,
+                    branch_name=branch_name_map.get(ubr.branch_id) if ubr.branch_id else "All Branches",
+                    role=ubr.role.name,
+                )
+                for ubr in op_assignments
+            ]
+            assigned_branch_ids = {ubr.branch_id for ubr in op_assignments if ubr.branch_id is not None}
+
+            linked_staff = staff_by_user_id.get(u.id)
+            if linked_staff and linked_staff.branch_id:
+                assigned_branch_ids.add(linked_staff.branch_id)
+
+            if branch_id is not None:
+                has_org_assignment = any(ubr.branch_id is None for ubr in op_assignments)
+                if not has_org_assignment and branch_id not in assigned_branch_ids:
+                    continue
+            elif allowed_branches is not None:
+                if not (assigned_branch_ids & allowed_branches):
+                    continue
+
+            seen_user_ids.add(u.id)
+
+            # Pick display branch matching requested branch_id if available
+            display_branch_id: Optional[uuid.UUID] = None
+            display_branch_name: Optional[str] = None
+            if branch_id is not None:
+                matched = next((a for a in assigned_branches if a.branch_id == branch_id), None)
+                if matched:
+                    display_branch_id = matched.branch_id
+                    display_branch_name = matched.branch_name
+                elif linked_staff and linked_staff.branch_id == branch_id:
+                    display_branch_id = linked_staff.branch_id
+                    display_branch_name = linked_staff.branch.name if linked_staff.branch else None
+            if display_branch_id is None:
+                first_b = next((a for a in assigned_branches if a.branch_id is not None), None)
+                if first_b:
+                    display_branch_id = first_b.branch_id
+                    display_branch_name = first_b.branch_name
+                elif linked_staff:
+                    display_branch_id = linked_staff.branch_id
+                    display_branch_name = linked_staff.branch.name if linked_staff.branch else None
+
+            default_designation = (
+                "Branch Manager"
+                if primary_role == "branch_manager"
+                else ("Receptionist" if primary_role == "receptionist" else "Stylist")
+            )
+
+            entries.append(
+                StaffDirectoryItem(
+                    entry_id=f"user:{u.id}",
+                    staff_id=linked_staff.id if linked_staff else None,
+                    user_id=u.id,
+                    organization_id=organization_id,
+                    branch_id=display_branch_id,
+                    branch_name=display_branch_name,
+                    assigned_branches=assigned_branches,
+                    role=primary_role,  # type: ignore[arg-type]
+                    display_name=linked_staff.display_name if linked_staff else u.full_name,
+                    email=u.email,
+                    phone=(linked_staff.phone if linked_staff and linked_staff.phone else u.phone),
+                    photo_url=linked_staff.photo_url if linked_staff else None,
+                    bio=linked_staff.bio if linked_staff else None,
+                    designation=(
+                        linked_staff.designation
+                        if linked_staff and linked_staff.designation
+                        else default_designation
+                    ),
+                    is_bookable=(linked_staff.is_bookable if linked_staff else False),
+                    account_is_active=u.is_active,
+                    employment_is_active=(linked_staff.is_active if linked_staff else u.is_active),
+                    services_count=len(linked_staff.staff_services) if linked_staff else 0,
+                    schedules=_format_schedules(linked_staff),
+                    leave_records=_format_leaves(linked_staff),
+                    created_at=linked_staff.created_at if linked_staff else u.created_at,
+                )
+            )
+
+        # 3. Include any Staff rows without a linked User (or whose User wasn't in op_assignments)
+        for st in staff_rows:
+            if st.user_id is not None and st.user_id in seen_user_ids:
+                continue
+            if branch_id is not None and st.branch_id != branch_id:
+                continue
+            if allowed_branches is not None and st.branch_id not in allowed_branches:
+                continue
+
+            entries.append(
+                StaffDirectoryItem(
+                    entry_id=f"staff:{st.id}",
+                    staff_id=st.id,
+                    user_id=st.user_id,
+                    organization_id=organization_id,
+                    branch_id=st.branch_id,
+                    branch_name=st.branch.name if st.branch else None,
+                    assigned_branches=[
+                        StaffBranchAssignmentItem(
+                            branch_id=st.branch_id,
+                            branch_name=st.branch.name if st.branch else None,
+                            role="stylist",
+                        )
+                    ],
+                    role="stylist",
+                    display_name=st.display_name,
+                    email=None,
+                    phone=st.phone,
+                    photo_url=st.photo_url,
+                    bio=st.bio,
+                    designation=st.designation,
+                    is_bookable=st.is_bookable,
+                    account_is_active=None,
+                    employment_is_active=st.is_active,
+                    services_count=len(st.staff_services or []),
+                    schedules=_format_schedules(st),
+                    leave_records=_format_leaves(st),
+                    created_at=st.created_at,
+                )
+            )
+
+        counts_by_role = {
+            "all": len(entries),
+            "stylist": sum(1 for e in entries if e.role == "stylist"),
+            "receptionist": sum(1 for e in entries if e.role == "receptionist"),
+            "branch_manager": sum(1 for e in entries if e.role == "branch_manager"),
+        }
+
+        filtered = entries
+        if role and role != "all":
+            filtered = [e for e in filtered if e.role == role]
+        if account_status == "active":
+            filtered = [e for e in filtered if e.account_is_active is True]
+        elif account_status == "inactive":
+            filtered = [e for e in filtered if e.account_is_active is False]
+        if employment_status == "active":
+            filtered = [e for e in filtered if e.employment_is_active is True]
+        elif employment_status == "inactive":
+            filtered = [e for e in filtered if e.employment_is_active is False]
+
+        if search and search.strip():
+            q = search.strip().lower()
+            filtered = [
+                e
+                for e in filtered
+                if q in e.display_name.lower()
+                or (e.email and q in e.email.lower())
+                or (e.phone and q in e.phone.lower())
+                or q in e.designation.lower()
+            ]
+
+        filtered.sort(key=lambda e: e.display_name.lower())
+        total = len(filtered)
+        paginated = filtered[offset : offset + limit]
+
+        return StaffDirectoryResponse(
+            items=paginated,
+            total=total,
+            counts_by_role=counts_by_role,
+            limit=limit,
+            offset=offset,
+        )
+
+    @staticmethod
+    async def ensure_staff_profile(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        branch_id: uuid.UUID,
+        actor_user: UserSummary,
+    ) -> StaffDetailResponse:
+        """
+        Ensures a User (Branch Manager, Receptionist, or Stylist) has a linked Staff
+        profile so working shifts, breaks, and leaves can be managed without duplicating accounts.
+        """
+        StaffManagementService._verify_branch_scope(actor_user, branch_id)
+
+        existing = (
+            await db.execute(
+                select(Staff).where(
+                    Staff.organization_id == organization_id,
+                    Staff.user_id == user_id,
+                    Staff.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if existing:
+            return await StaffManagementService.get_staff(
+                db=db, organization_id=organization_id, staff_id=existing.id, user=actor_user
+            )
+
+        user_res = await db.execute(
+            select(User)
+            .options(selectinload(User.branch_roles).selectinload(UserBranchRole.role))
+            .where(
+                User.id == user_id,
+                User.organization_id == organization_id,
+                User.deleted_at.is_(None),
+            )
+        )
+        target_user = user_res.scalar_one_or_none()
+        if not target_user:
+            raise AppException(status_code=404, message="User not found in this organization.")
+
+        role_names = {ubr.role.name for ubr in (target_user.branch_roles or []) if ubr.role}
+        if not actor_user.is_owner and "*" not in actor_user.permissions:
+            if "owner" in role_names or "branch_manager" in role_names:
+                raise AppException(
+                    code="PERMISSION_DENIED",
+                    message="Branch Managers can only manage Stylist and Receptionist schedules.",
+                    status_code=403,
+                )
+        if "branch_manager" in role_names:
+            designation = "Branch Manager"
+            is_bookable = False
+        elif "receptionist" in role_names:
+            designation = "Receptionist"
+            is_bookable = False
+        else:
+            designation = "Stylist"
+            is_bookable = True
+
+        new_staff = Staff(
+            organization_id=organization_id,
+            branch_id=branch_id,
+            user_id=target_user.id,
+            display_name=target_user.full_name,
+            phone=target_user.phone,
+            designation=designation,
+            is_bookable=is_bookable,
+            is_active=target_user.is_active,
+        )
+        db.add(new_staff)
+        await commit_and_invalidate(db, "staff:", "availability:")
+
+        return await StaffManagementService.get_staff(
+            db=db, organization_id=organization_id, staff_id=new_staff.id, user=actor_user
         )

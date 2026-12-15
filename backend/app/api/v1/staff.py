@@ -10,11 +10,13 @@ from app.core.errors import AppException
 from app.db.session import get_db
 from app.schemas.auth import UserSummary
 from app.schemas.staff import (
+    EnsureStaffProfileRequest,
     PublicStaffItem,
     ScheduleResponse,
     StaffAssignedServiceResponse,
     StaffCreate,
     StaffDetailResponse,
+    StaffDirectoryResponse,
     StaffLeaveCreate,
     StaffLeaveResponse,
     StaffLeaveUpdate,
@@ -112,6 +114,80 @@ async def list_organization_staff(
         limit=limit,
         offset=offset,
         user=user,
+    )
+
+
+@staff_router.get("/directory", response_model=StaffDirectoryResponse)
+async def list_staff_directory(
+    branch_id: Optional[uuid.UUID] = Query(None, description="Optional branch filter; omit for all authorized branches"),
+    role: Optional[str] = Query(None, description="Filter: all, stylist, receptionist, branch_manager"),
+    account_status: Optional[str] = Query(None, description="Filter: all, active, inactive"),
+    employment_status: Optional[str] = Query(None, description="Filter: all, active, inactive"),
+    search: Optional[str] = Query(None, description="Search by name, email, phone, or designation"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: UserSummary = Depends(require_permission("staff.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unified role-based staff directory across Branch Managers, Receptionists, and Stylists."""
+    return await StaffManagementService.list_staff_directory(
+        db=db,
+        organization_id=user.organization_id,
+        user=user,
+        branch_id=branch_id,
+        role=role,
+        account_status=account_status,
+        employment_status=employment_status,
+        search=search,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@staff_router.post("/ensure-profile", response_model=StaffDetailResponse)
+async def ensure_staff_profile(
+    data: EnsureStaffProfileRequest,
+    user: UserSummary = Depends(require_permission("staff.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ensures a User (Branch Manager, Receptionist, or Stylist) has a linked Staff schedule record."""
+    return await StaffManagementService.ensure_staff_profile(
+        db=db,
+        organization_id=user.organization_id,
+        user_id=data.user_id,
+        branch_id=data.branch_id,
+        actor_user=user,
+    )
+
+
+@staff_router.get("/me", response_model=StaffDetailResponse)
+async def get_my_staff_profile(
+    user: UserSummary = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetches the authenticated user's own linked staff profile, working hours, breaks, and leaves."""
+    from sqlalchemy import select
+    from app.models.staff import Staff
+
+    res = await db.execute(
+        select(Staff.id).where(
+            Staff.organization_id == user.organization_id,
+            Staff.user_id == user.id,
+            Staff.deleted_at.is_(None),
+        )
+    )
+    staff_id = res.scalar_one_or_none()
+    if not staff_id:
+        raise AppException(
+            code="STAFF_PROFILE_NOT_FOUND",
+            message="No staff profile is linked to your user account.",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    return await StaffManagementService.get_staff(
+        db=db,
+        organization_id=user.organization_id,
+        staff_id=staff_id,
+        user=None,
     )
 
 

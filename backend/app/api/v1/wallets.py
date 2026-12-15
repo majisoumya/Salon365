@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import require_permission
+from app.core.deps import enforce_branch_access, require_permission, resolve_allowed_branch_ids
 from app.core.errors import NotFoundError
 from app.db.session import get_db
 from app.models.customer import Customer
@@ -16,6 +16,7 @@ from app.models.tenancy import Branch
 from app.schemas.auth import UserSummary
 from app.schemas.customer import normalize_phone_e164
 from app.schemas.wallet import (
+    BranchWalletsListResponse,
     WalletCreditAdjustmentRequest,
     WalletLiabilityReport,
     WalletLotExtendRequest,
@@ -26,6 +27,41 @@ from app.services.cancellation_service import CancellationService
 from app.services.wallet_service import WalletService
 
 router = APIRouter(prefix="/wallets", tags=["Customer Wallet & Credit Lots"])
+
+
+@router.get("", response_model=BranchWalletsListResponse)
+async def list_branch_wallets(
+    branch_id: Optional[uuid.UUID] = Query(None, description="Optional branch filter (validated against user scope)"),
+    search: Optional[str] = Query(None, description="Search by customer name or phone"),
+    wallet_status: Optional[str] = Query(None, description="Filter: all, active, expiring_soon, expired, empty"),
+    has_balance: Optional[str] = Query(None, description="Filter: positive, zero"),
+    sort_by: str = Query("balance_desc", description="Sort: balance_desc, balance_asc, recent_tx_desc, name_asc"),
+    expiring_within_days: int = Query(14, ge=1, le=90),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: UserSummary = Depends(require_permission("wallet.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Lists customer wallet records and branch summary totals strictly scoped
+    to the authenticated user's authorized branch(es). Read-only endpoint.
+    """
+    if branch_id is not None:
+        enforce_branch_access(user, "wallet.read", branch_id)
+    allowed_branch_ids = resolve_allowed_branch_ids(user, "wallet.read")
+    return await WalletService.list_branch_wallets(
+        db=db,
+        organization_id=user.organization_id,
+        allowed_branch_ids=allowed_branch_ids,
+        requested_branch_id=branch_id,
+        search=search,
+        wallet_status=wallet_status,
+        has_balance=has_balance,
+        sort_by=sort_by,
+        expiring_within_days=expiring_within_days,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/public/eligibility")
@@ -132,6 +168,13 @@ async def get_customer_wallet(
     db: AsyncSession = Depends(get_db),
 ):
     """Returns customer wallet balance, active FEFO credit lots, and immutable transaction ledger."""
+    allowed_branch_ids = resolve_allowed_branch_ids(user, "wallet.read")
+    await WalletService.verify_customer_branch_access(
+        db=db,
+        organization_id=user.organization_id,
+        customer_id=customer_id,
+        allowed_branch_ids=allowed_branch_ids,
+    )
     return await WalletService.get_wallet_summary(
         db=db,
         organization_id=user.organization_id,

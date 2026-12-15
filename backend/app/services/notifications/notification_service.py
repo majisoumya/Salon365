@@ -784,10 +784,10 @@ class NotificationService:
         )
         stylist_name = (
             appt.services[0].staff.display_name
-            if appt.services and appt.services[0].staff
+            if appt.services and getattr(appt.services[0], "staff", None)
             else "Assigned Stylist"
         )
-        duration_min = sum((sv.duration_min or 0) for sv in (appt.services or [])) or 30
+        duration_min = sum((getattr(sv, "duration_min", 0) or 0) for sv in (appt.services or [])) or 30
         b_name = br.name if br else "Salon Branch"
         b_code = br.code if br else "S360"
         addr_parts = [p for p in [getattr(br, "address", None), getattr(br, "city", None)] if p] if br else []

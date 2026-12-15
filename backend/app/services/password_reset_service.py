@@ -52,7 +52,8 @@ class PasswordResetService:
     @staticmethod
     def password_fingerprint(password_hash: Optional[str]) -> str:
         """Short hash prefix bound to current credential state so any reset invalidates prior tokens."""
-        return hash_token(password_hash or "unset")[:16]
+        val = password_hash if isinstance(password_hash, str) and password_hash else "unset"
+        return hash_token(val)[:16]
 
     @staticmethod
     def _send_smtp_email_sync(

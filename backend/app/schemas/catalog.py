@@ -82,6 +82,10 @@ class ServiceUpdate(BaseModel):
     requires_patch_test: Optional[bool] = None
     repeat_interval_days: Optional[int] = Field(None, gt=0, le=365)
     sort_order: Optional[int] = Field(None, ge=0)
+    sync_branch_pricing: bool = Field(
+        default=False,
+        description="If true, applies updated default_price and default_duration_min to all branch overrides.",
+    )
 
 
 class BranchServiceSummary(BaseModel):

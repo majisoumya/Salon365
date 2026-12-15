@@ -102,6 +102,10 @@ class BranchCreate(BaseModel):
     whatsapp_phone_number_id: Optional[str] = None
     timezone: str = Field(default="Asia/Kolkata", description="IANA Timezone (e.g. 'Asia/Kolkata')")
     public_slug: Optional[str] = None
+    clone_from_branch_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Optional existing branch ID to clone operating hours and operational policies from.",
+    )
 
     @field_validator("timezone")
     @classmethod

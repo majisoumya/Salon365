@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -165,7 +166,7 @@ class BranchService(Base, TimestampMixin):
     )
 
 
-class ServicePrice(Base, TimestampMixin):
+class ServicePrice(Base):
     """Overrides or tier pricing for staff/seasonal timeframes."""
 
     __tablename__ = "service_prices"
@@ -190,6 +191,12 @@ class ServicePrice(Base, TimestampMixin):
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     valid_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
 
     __table_args__ = (
         CheckConstraint("price >= 0", name="chk_service_prices_non_negative"),

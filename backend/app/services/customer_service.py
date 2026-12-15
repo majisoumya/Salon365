@@ -75,7 +75,7 @@ class CustomerService:
                 offset=offset,
             )
 
-        return await cached_fetch(db, cache_key, 20.0, _load)
+        return await cached_fetch(db, cache_key, 60.0, _load)
 
     @staticmethod
     async def _query_customers(

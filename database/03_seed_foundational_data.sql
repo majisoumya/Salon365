@@ -6,6 +6,7 @@
 -- 1. Insert System Permissions
 INSERT INTO permissions (code, module, description) VALUES
     ('branches.manage', 'tenancy', 'Create, update, and manage salon branches'),
+    ('branches.delete', 'tenancy', 'Delete or archive salon branches (Owner / Admin only)'),
     ('settings.manage', 'settings', 'Manage organization and branch operational settings'),
     ('staff.manage', 'staff', 'Manage staff profiles, schedules, leaves, and services'),
     ('services.manage', 'catalog', 'Manage service catalogue, categories, and branch pricing'),

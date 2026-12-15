@@ -20,6 +20,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.cache import cached_fetch
+
 from app.models.catalog import BranchService, Service
 from app.models.appointment import AppointmentService
 from app.models.staff import Staff, StaffLeave, StaffSchedule, StaffService
@@ -73,6 +75,57 @@ class AvailabilityService:
         current_time_utc: Optional[datetime] = None,
     ) -> AvailabilityDayResponse:
         """Calculates available booking slots on target_date strictly from persisted DB state."""
+        if current_time_utc is not None:
+            return await AvailabilityService._compute_day_availability(
+                db=db,
+                organization_id=organization_id,
+                branch_id=branch_id,
+                service_id=service_id,
+                target_date=target_date,
+                staff_id=staff_id,
+                slot_interval_min=slot_interval_min,
+                min_notice_minutes=min_notice_minutes,
+                max_advance_days=max_advance_days,
+                current_time_utc=current_time_utc,
+            )
+
+        cache_key = (
+            f"availability:day:{organization_id}:{branch_id}:{service_id}:"
+            f"{target_date.isoformat()}:{staff_id or 'all'}:{slot_interval_min or 'auto'}:"
+            f"{min_notice_minutes}:{max_advance_days}"
+        )
+        return await cached_fetch(
+            db,
+            cache_key,
+            20.0,
+            lambda: AvailabilityService._compute_day_availability(
+                db=db,
+                organization_id=organization_id,
+                branch_id=branch_id,
+                service_id=service_id,
+                target_date=target_date,
+                staff_id=staff_id,
+                slot_interval_min=slot_interval_min,
+                min_notice_minutes=min_notice_minutes,
+                max_advance_days=max_advance_days,
+                current_time_utc=None,
+            ),
+        )
+
+    @staticmethod
+    async def _compute_day_availability(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        branch_id: uuid.UUID,
+        service_id: uuid.UUID,
+        target_date: date,
+        staff_id: Optional[uuid.UUID] = None,
+        slot_interval_min: Optional[int] = None,
+        min_notice_minutes: int = 60,
+        max_advance_days: int = 60,
+        current_time_utc: Optional[datetime] = None,
+    ) -> AvailabilityDayResponse:
+        """Core slot calculation for target_date."""
         now_utc = current_time_utc or datetime.now(timezone.utc)
 
         # 1. Fetch Branch & Timezone

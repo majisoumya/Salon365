@@ -66,11 +66,11 @@ services:
     depends_on:
       - api
 
-  admin_web:
+  owner_web:
     build:
-      context: ../../frontend-admin
+      context: ../../frontend-owner
       dockerfile: Dockerfile
-    container_name: salon360_admin_web_dev
+    container_name: salon360_owner_web_dev
     restart: unless-stopped
     ports:
       - "3001:3001"
@@ -78,6 +78,48 @@ services:
       - NODE_ENV=development
       - API_INTERNAL_URL=http://api:8000
       - NEXT_PUBLIC_CUSTOMER_SITE_URL=http://localhost:3000
+    depends_on:
+      - api
+
+  branch_manager_web:
+    build:
+      context: ../..
+      dockerfile: frontend-branch-manager/Dockerfile
+    container_name: salon360_branch_manager_web_dev
+    restart: unless-stopped
+    ports:
+      - "3002:3002"
+    environment:
+      - NODE_ENV=development
+      - API_INTERNAL_URL=http://api:8000
+    depends_on:
+      - api
+
+  receptionist_web:
+    build:
+      context: ../..
+      dockerfile: frontend-receptionist/Dockerfile
+    container_name: salon360_receptionist_web_dev
+    restart: unless-stopped
+    ports:
+      - "3003:3003"
+    environment:
+      - NODE_ENV=development
+      - API_INTERNAL_URL=http://api:8000
+    depends_on:
+      - api
+
+  stylist_web:
+    build:
+      context: ../..
+      dockerfile: frontend-stylist/Dockerfile
+    container_name: salon360_stylist_web_dev
+    restart: unless-stopped
+    ports:
+      - "3004:3004"
+    environment:
+      - NODE_ENV=development
+      - API_INTERNAL_URL=http://api:8000
     depends_on:
       - api
 

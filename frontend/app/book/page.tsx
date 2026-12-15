@@ -1010,6 +1010,9 @@ export default function CustomerBookingPage() {
         if (customer) {
           Promise.resolve(refreshProfile()).catch(() => {});
         }
+        if (conf.status === "pending_payment" && conf.payment_url && typeof window !== "undefined") {
+          window.location.href = conf.payment_url;
+        }
       } else if (res.status === 409) {
         // GiST Exclusion Conflict (Stale Slot)
         if (typeof window !== "undefined") {
@@ -1025,9 +1028,18 @@ export default function CustomerBookingPage() {
         setCurrentStep(2); // Send back to slot selection
         fetchAvailability(true);
       } else {
-        const err = await res.json().catch(() => null);
+        const rawText = await res.text().catch(() => "");
+        let err: any = null;
+        try {
+          err = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          err = null;
+        }
         setSubmitError(
-          err?.detail || err?.error?.message || "Failed to book appointment. Please check your details."
+          err?.detail ||
+            err?.error?.message ||
+            (rawText && rawText.length < 180 ? rawText : null) ||
+            "Failed to book appointment. Please check your details."
         );
       }
     } catch (err) {

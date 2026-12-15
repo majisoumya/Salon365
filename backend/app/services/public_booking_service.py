@@ -448,7 +448,10 @@ class PublicBookingService:
                 )
             raise AppException("BOOKING_FAILED", "Failed to confirm online appointment.", details={"error": str(exc)})
 
-        # 7. Reload and Build Public Response
+        appt_id = appointment.id
+
+        # 7. Reload and Build Public Response BEFORE create_advance_payment_link commits
+        # (so commit inside create_advance_payment_link never expires loaded_app in AsyncSession).
         app_res = await db.execute(
             select(Appointment)
             .options(
@@ -457,29 +460,28 @@ class PublicBookingService:
                 selectinload(Appointment.services).selectinload(DBAppointmentService.service),
                 selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
             )
-            .where(Appointment.id == appointment.id)
+            .where(Appointment.id == appt_id)
         )
         loaded_app = app_res.scalar_one()
 
-        payment_url = None
+        response = PublicBookingService._build_response(loaded_app, tz)
+
         if initial_status == "pending_payment":
             try:
                 payment = await PaymentService.create_advance_payment_link(
                     db=db,
                     organization_id=organization_id,
-                    appointment_id=appointment.id,
+                    appointment_id=appt_id,
                 )
-                payment_url = payment.payment_url
+                response.payment_url = payment.payment_url
             except Exception as pe:
                 logger.warning(f"Could not automatically generate advance link: {pe}")
-
-        response = PublicBookingService._build_response(loaded_app, tz, payment_url=payment_url)
 
         if initial_status in ("confirmed", "pending_payment") and isinstance(db, AsyncSession):
             import asyncio
             import os
 
-            async def _dispatch_notifications_bg(org_id: uuid.UUID, appt_id: uuid.UUID):
+            async def _dispatch_notifications_bg(org_id: uuid.UUID, target_appt_id: uuid.UUID):
                 try:
                     from app.db.session import get_sessionmaker
                     from app.services.notifications.notification_service import NotificationService
@@ -487,16 +489,16 @@ class PublicBookingService:
                     sm = get_sessionmaker()
                     async with sm() as bg_db:
                         await NotificationService.on_booking_confirmed(
-                            db=bg_db, organization_id=org_id, appointment_id=appt_id
+                            db=bg_db, organization_id=org_id, appointment_id=target_appt_id
                         )
                         await bg_db.commit()
                 except Exception as ne:
                     logger.warning(f"Could not dispatch online booking confirmation: {ne}")
 
             if "PYTEST_CURRENT_TEST" in os.environ:
-                await _dispatch_notifications_bg(organization_id, loaded_app.id)
+                await _dispatch_notifications_bg(organization_id, appt_id)
             else:
-                asyncio.create_task(_dispatch_notifications_bg(organization_id, loaded_app.id))
+                asyncio.create_task(_dispatch_notifications_bg(organization_id, appt_id))
 
         return response
 

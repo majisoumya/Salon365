@@ -36,9 +36,13 @@ class WalletSummaryResponse(BaseModel):
     customer_name: Optional[str] = None
     customer_phone: Optional[str] = None
     cached_balance: Decimal
+    carry_forward_balance: Decimal = Decimal("0.00")
+    expiring_balance: Decimal = Decimal("0.00")
+    expired_balance: Decimal = Decimal("0.00")
     currency: str = "INR"
     version: int = 1
     active_lots: List[WalletTransactionResponse] = Field(default_factory=list)
+    expired_lots: List[WalletTransactionResponse] = Field(default_factory=list)
     transactions: List[WalletTransactionResponse] = Field(default_factory=list)
 
 
@@ -82,3 +86,40 @@ class WalletLiabilityReport(BaseModel):
     cache_matches_ledger: bool
     buckets: List[LiabilityBucket]
     expiring_lots: List[ExpiringLotItem] = Field(default_factory=list)
+
+
+class BranchWalletCustomerItem(BaseModel):
+    wallet_id: uuid.UUID
+    customer_id: uuid.UUID
+    customer_name: str
+    customer_phone: str
+    preferred_branch_id: Optional[uuid.UUID] = None
+    preferred_branch_name: Optional[str] = None
+    available_balance: Decimal
+    cached_balance: Decimal
+    carry_forward_credits: Decimal
+    expiring_credits: Decimal
+    expired_credits: Decimal
+    next_expiry_at: Optional[datetime] = None
+    last_transaction_at: Optional[datetime] = None
+    last_transaction_type: Optional[str] = None
+    wallet_status: Literal["active", "expiring_soon", "expired", "empty"]
+    currency: str = "INR"
+
+
+class BranchWalletsSummary(BaseModel):
+    total_wallet_customers: int
+    wallets_with_balance: int
+    total_wallet_balance: Decimal
+    total_available_credits: Decimal
+    total_carry_forward_credits: Decimal
+    total_expiring_credits: Decimal
+    wallets_with_expiring_or_expired: int
+
+
+class BranchWalletsListResponse(BaseModel):
+    summary: BranchWalletsSummary
+    items: List[BranchWalletCustomerItem] = Field(default_factory=list)
+    total: int
+    limit: int
+    offset: int

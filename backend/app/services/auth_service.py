@@ -18,7 +18,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models.audit import AuditLog
-from app.models.identity import Permission, RefreshToken, Role, User, UserBranchRole
+from app.models.identity import Permission, RefreshToken, Role, User, UserBranchRole, UserPermissionOverride
 from app.schemas.auth import RoleBranchAssignment, UserSummary
 from app.services.password_reset_service import PasswordResetService
 
@@ -33,6 +33,7 @@ class AuthService:
         password: str,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        portal: str | None = None,
     ) -> Tuple[str, str, UserSummary]:
         settings = get_settings()
         now = datetime.now(timezone.utc)
@@ -44,7 +45,8 @@ class AuthService:
             .options(
                 selectinload(User.branch_roles)
                 .joinedload(UserBranchRole.role)
-                .selectinload(Role.permissions)
+                .selectinload(Role.permissions),
+                selectinload(User.permission_overrides).selectinload(UserPermissionOverride.permission),
             )
         )
         result = await db.execute(stmt)
@@ -114,6 +116,63 @@ class AuthService:
         # 6. Resolve roles and permissions
         user_summary = AuthService._build_user_summary(user)
 
+        # 6b. Enforce unassigned-account and strict server-verified portal access
+        if portal is not None:
+            if not user_summary.roles:
+                db.add(
+                    AuditLog(
+                        organization_id=user.organization_id,
+                        actor_type="user",
+                        actor_id=str(user.id),
+                        action="auth.login_denied_unassigned",
+                        entity_type="user",
+                        entity_id=str(user.id),
+                        ip_address=ip_address,
+                        user_agent=user_agent,
+                    )
+                )
+                await db.commit()
+                raise AppException(
+                    code="UNASSIGNED_ACCOUNT",
+                    message="Your account has no assigned role or branch access. Please contact your administrator.",
+                    status_code=403,
+                )
+
+            if not user_summary.has_role(portal):
+                authorized_portals = sorted(
+                    {
+                        r.role
+                        for r in user_summary.roles
+                        if r.role in {"owner", "branch_manager", "receptionist", "stylist"}
+                    }
+                )
+                db.add(
+                    AuditLog(
+                        organization_id=user.organization_id,
+                        actor_type="user",
+                        actor_id=str(user.id),
+                        action="auth.portal_denied",
+                        entity_type="user",
+                        entity_id=str(user.id),
+                        after_state={
+                            "requested_portal": portal,
+                            "authorized_portals": authorized_portals,
+                        },
+                        ip_address=ip_address,
+                        user_agent=user_agent,
+                    )
+                )
+                await db.commit()
+                raise AppException(
+                    code="PORTAL_ACCESS_DENIED",
+                    message=f"Access denied: your account is not authorized for the {portal.replace('_', ' ').title()} Portal.",
+                    status_code=403,
+                    details={
+                        "requested_portal": portal,
+                        "authorized_portals": authorized_portals,
+                    },
+                )
+
         # 7. Generate short-lived access token
         roles_claim = [
             {"role": r.role, "branch_id": str(r.branch_id) if r.branch_id else None}
@@ -176,7 +235,10 @@ class AuthService:
                 selectinload(RefreshToken.user)
                 .selectinload(User.branch_roles)
                 .joinedload(UserBranchRole.role)
-                .selectinload(Role.permissions)
+                .selectinload(Role.permissions),
+                selectinload(RefreshToken.user)
+                .selectinload(User.permission_overrides)
+                .selectinload(UserPermissionOverride.permission),
             )
         )
         res = await db.execute(stmt)
@@ -282,7 +344,8 @@ class AuthService:
                 .options(
                     selectinload(User.branch_roles)
                     .joinedload(UserBranchRole.role)
-                    .selectinload(Role.permissions)
+                    .selectinload(Role.permissions),
+                    selectinload(User.permission_overrides).selectinload(UserPermissionOverride.permission),
                 )
             )
             res = await db.execute(stmt)
@@ -295,9 +358,36 @@ class AuthService:
 
     @staticmethod
     def _build_user_summary(user: User) -> UserSummary:
-        """Helper to resolve UserSummary with distinct permissions across assigned roles."""
+        """
+        Resolves UserSummary with distinct permissions across assigned roles and explicit
+        per-user allow/deny overrides (explicit deny takes precedence over role grants).
+        """
+        from app.core.permissions import get_permission_version, resolve_effective_permissions
+
         role_assignments: List[RoleBranchAssignment] = []
         permissions_set: Set[str] = set()
+        org_allows: Set[str] = set()
+        org_denies: Set[str] = set()
+        branch_allows: dict[str, Set[str]] = {}
+        branch_denies: dict[str, Set[str]] = {}
+
+        raw_overrides = getattr(user, "permission_overrides", None) or []
+        for ov in raw_overrides:
+            perm_obj = getattr(ov, "permission", None)
+            code = perm_obj.code if perm_obj else None
+            if not code:
+                continue
+            b_key = str(ov.branch_id) if getattr(ov, "branch_id", None) else None
+            if ov.effect == "deny":
+                if b_key:
+                    branch_denies.setdefault(b_key, set()).add(code)
+                else:
+                    org_denies.add(code)
+            elif ov.effect == "allow":
+                if b_key:
+                    branch_allows.setdefault(b_key, set()).add(code)
+                else:
+                    org_allows.add(code)
 
         for ubr in user.branch_roles:
             if ubr.role:
@@ -308,13 +398,26 @@ class AuthService:
                 for p in ubr.role.permissions:
                     permissions_set.add(p.code)
 
+                b_key = str(ubr.branch_id) if ubr.branch_id else None
+                effective_role_perms = resolve_effective_permissions(
+                    role_perms,
+                    allow_overrides=org_allows | (branch_allows.get(b_key, set()) if b_key else set()),
+                    deny_overrides=org_denies | (branch_denies.get(b_key, set()) if b_key else set()),
+                )
+
                 role_assignments.append(
                     RoleBranchAssignment(
                         role=ubr.role.name,
                         branch_id=ubr.branch_id,
-                        permissions=sorted(role_perms),
+                        permissions=sorted(effective_role_perms),
                     )
                 )
+
+        effective_aggregate = resolve_effective_permissions(
+            permissions_set,
+            allow_overrides=org_allows,
+            deny_overrides=org_denies,
+        )
 
         return UserSummary(
             id=user.id,
@@ -323,7 +426,10 @@ class AuthService:
             organization_id=user.organization_id,
             is_active=user.is_active,
             roles=role_assignments,
-            permissions=sorted(list(permissions_set)),
+            permissions=sorted(effective_aggregate),
+            denied_permissions=sorted(org_denies),
+            branch_denied_permissions={k: sorted(v) for k, v in branch_denies.items()},
+            permission_version=get_permission_version(user.organization_id, user.id),
         )
 
     @staticmethod

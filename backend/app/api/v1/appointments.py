@@ -12,7 +12,7 @@ Provides:
 import uuid
 from datetime import datetime
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import require_permission
@@ -64,6 +64,7 @@ async def list_appointments(
 @router.post("", response_model=AppointmentDetailResponse, status_code=status.HTTP_201_CREATED)
 async def create_appointment(
     data: AppointmentCreate,
+    background_tasks: BackgroundTasks,
     user: UserSummary = Depends(require_permission("appointments.write")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -77,6 +78,24 @@ async def create_appointment(
         organization_id=user.organization_id,
         data=data,
         user=user,
+        background_tasks=background_tasks,
+    )
+
+
+@router.get("/stylist/notifications")
+async def get_stylist_notifications(
+    branch_id: Optional[uuid.UUID] = Query(None, description="Optional branch scope filter"),
+    limit: int = Query(40, ge=1, le=100),
+    user: UserSummary = Depends(require_permission("appointments.read")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns real-time appointment assignment, reschedule, and cancellation events for the authenticated stylist."""
+    return await BookingService.get_stylist_notifications(
+        db=db,
+        organization_id=user.organization_id,
+        user=user,
+        branch_id=branch_id,
+        limit=limit,
     )
 
 

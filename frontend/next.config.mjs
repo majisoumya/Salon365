@@ -10,11 +10,15 @@ const apiInternalOrigin = (
 export default function createNextConfig(phase) {
   return {
     distDir: phase === PHASE_DEVELOPMENT_SERVER ? ".next-dev" : ".next",
-    reactStrictMode: true,
+    reactStrictMode: false,
     output: "standalone",
     poweredByHeader: false,
     images: {
       unoptimized: true,
+    },
+    experimental: {
+      proxyTimeout: 120_000,
+      optimizePackageImports: ["lucide-react"],
     },
     async rewrites() {
       return [

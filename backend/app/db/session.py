@@ -36,12 +36,12 @@ def get_engine() -> AsyncEngine:
 
         _engine = create_async_engine(
             db_url,
-            pool_size=max(settings.DATABASE_POOL_SIZE, 15),
-            max_overflow=max(settings.DATABASE_MAX_OVERFLOW, 15),
-            pool_pre_ping=True,
-            pool_recycle=300,
-            pool_timeout=30,
-            echo=(settings.APP_ENV == "development" and False),
+            pool_size=max(settings.DATABASE_POOL_SIZE, 20),
+            max_overflow=max(settings.DATABASE_MAX_OVERFLOW, 20),
+            pool_pre_ping=False,
+            pool_recycle=120,
+            pool_timeout=15,
+            echo=False,
             connect_args=connect_args,
         )
     return _engine

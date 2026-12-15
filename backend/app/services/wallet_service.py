@@ -13,17 +13,22 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
 import uuid
 
-from sqlalchemy import asc, desc, func, or_, select
+from sqlalchemy import and_, asc, desc, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.cache import cached_fetch, commit_and_invalidate
+from app.core.cache import cached_fetch, commit_and_invalidate, user_scope_key
 from app.core.errors import AppException, NotFoundError
 from app.db.base import generate_uuid
+from app.models.appointment import Appointment
 from app.models.customer import Customer
+from app.models.tenancy import Branch
 from app.models.wallet import Wallet, WalletTransaction
 from app.schemas.auth import UserSummary
 from app.schemas.wallet import (
+    BranchWalletCustomerItem,
+    BranchWalletsListResponse,
+    BranchWalletsSummary,
     ExpiringLotItem,
     LiabilityBucket,
     WalletLiabilityReport,
@@ -165,6 +170,7 @@ class WalletService:
         )
         txs = list(tx_res.scalars().all())
 
+        soon_cutoff = now_utc + timedelta(days=14)
         active_lots = sorted(
             [
                 t
@@ -174,8 +180,34 @@ class WalletService:
             ],
             key=lambda x: (x.expires_at is None, x.expires_at or datetime.max.replace(tzinfo=timezone.utc)),
         )
+        expired_lots = [
+            t
+            for t in txs
+            if (t.remaining_amount or Decimal("0.00")) > Decimal("0.00")
+            and t.expires_at is not None
+            and t.expires_at <= now_utc
+        ]
 
         spendable = _round_curr(sum((l.remaining_amount for l in active_lots), Decimal("0.00")))
+        carry_forward_balance = _round_curr(
+            sum(
+                (l.remaining_amount for l in active_lots if l.tx_type == "credit_advance_carry"),
+                Decimal("0.00"),
+            )
+        )
+        expiring_balance = _round_curr(
+            sum(
+                (
+                    l.remaining_amount
+                    for l in active_lots
+                    if l.expires_at is not None and l.expires_at <= soon_cutoff
+                ),
+                Decimal("0.00"),
+            )
+        )
+        expired_balance = _round_curr(
+            sum((l.remaining_amount for l in expired_lots), Decimal("0.00"))
+        )
 
         return WalletSummaryResponse(
             id=wallet.id,
@@ -184,9 +216,13 @@ class WalletService:
             customer_name=customer.full_name if customer else None,
             customer_phone=customer.phone_e164 if customer else None,
             cached_balance=spendable,
+            carry_forward_balance=carry_forward_balance,
+            expiring_balance=expiring_balance,
+            expired_balance=expired_balance,
             currency=wallet.currency,
             version=wallet.version,
             active_lots=[WalletTransactionResponse.model_validate(l) for l in active_lots],
+            expired_lots=[WalletTransactionResponse.model_validate(l) for l in expired_lots],
             transactions=[WalletTransactionResponse.model_validate(t) for t in txs],
         )
 
@@ -696,4 +732,362 @@ class WalletService:
                 for k, v in bucket_totals.items()
             ],
             expiring_lots=expiring_lots,
+        )
+
+    @staticmethod
+    async def verify_customer_branch_access(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        customer_id: uuid.UUID,
+        allowed_branch_ids: Optional[List[uuid.UUID]],
+    ) -> None:
+        """Enforces branch isolation when a branch-scoped role reads a customer's wallet."""
+        if allowed_branch_ids is None:
+            return
+
+        cust_res = await db.execute(
+            select(Customer).where(
+                Customer.id == customer_id,
+                Customer.organization_id == organization_id,
+                Customer.deleted_at.is_(None),
+            )
+        )
+        customer = cust_res.scalar_one_or_none()
+        if not customer:
+            raise NotFoundError(f"Customer '{customer_id}' not found.")
+
+        if not allowed_branch_ids:
+            raise AppException(
+                code="PERMISSION_DENIED",
+                message="You do not have branch access to view customer wallets.",
+                status_code=403,
+            )
+
+        if customer.preferred_branch_id is not None:
+            if customer.preferred_branch_id in allowed_branch_ids:
+                return
+            raise AppException(
+                code="PERMISSION_DENIED",
+                message="Access denied: customer belongs to a different branch.",
+                status_code=403,
+                details={"customer_id": str(customer_id)},
+            )
+
+        appt_match = await db.execute(
+            select(Appointment.id)
+            .where(
+                Appointment.organization_id == organization_id,
+                Appointment.customer_id == customer_id,
+                Appointment.branch_id.in_(allowed_branch_ids),
+            )
+            .limit(1)
+        )
+        if appt_match.scalar_one_or_none() is not None:
+            return
+
+        tx_match = await db.execute(
+            select(WalletTransaction.id)
+            .where(
+                WalletTransaction.organization_id == organization_id,
+                WalletTransaction.customer_id == customer_id,
+                WalletTransaction.branch_id.in_(allowed_branch_ids),
+            )
+            .limit(1)
+        )
+        if tx_match.scalar_one_or_none() is not None:
+            return
+
+        raise AppException(
+            code="PERMISSION_DENIED",
+            message="Access denied: customer is not associated with your authorized branch.",
+            status_code=403,
+            details={"customer_id": str(customer_id)},
+        )
+
+    @staticmethod
+    async def list_branch_wallets(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        allowed_branch_ids: Optional[List[uuid.UUID]],
+        requested_branch_id: Optional[uuid.UUID] = None,
+        search: Optional[str] = None,
+        wallet_status: Optional[str] = None,
+        has_balance: Optional[str] = None,
+        sort_by: str = "balance_desc",
+        expiring_within_days: int = 14,
+        limit: int = 25,
+        offset: int = 0,
+        as_of: Optional[datetime] = None,
+    ) -> BranchWalletsListResponse:
+        """
+        Lists all customer wallet records scoped to the user's authorized branch(es),
+        with authoritative balance, carry-forward credits, expiring/expired separation,
+        summary totals, search, filtering, sorting, and pagination.
+        """
+        now_utc = as_of or datetime.now(timezone.utc)
+        if as_of is None:
+            branch_scope_key = ",".join(str(b) for b in (allowed_branch_ids or [])) or "org"
+            cache_key = (
+                f"wallets:branch:{organization_id}:{branch_scope_key}:{requested_branch_id or 'all'}:"
+                f"{search or ''}:{wallet_status or 'all'}:{has_balance or 'all'}:"
+                f"{sort_by}:{expiring_within_days}:{limit}:{offset}"
+            )
+            return await cached_fetch(
+                db,
+                cache_key,
+                30.0,
+                lambda: WalletService._compute_branch_wallets(
+                    db=db,
+                    organization_id=organization_id,
+                    allowed_branch_ids=allowed_branch_ids,
+                    requested_branch_id=requested_branch_id,
+                    search=search,
+                    wallet_status=wallet_status,
+                    has_balance=has_balance,
+                    sort_by=sort_by,
+                    expiring_within_days=expiring_within_days,
+                    limit=limit,
+                    offset=offset,
+                    as_of=None,
+                ),
+            )
+        return await WalletService._compute_branch_wallets(
+            db=db,
+            organization_id=organization_id,
+            allowed_branch_ids=allowed_branch_ids,
+            requested_branch_id=requested_branch_id,
+            search=search,
+            wallet_status=wallet_status,
+            has_balance=has_balance,
+            sort_by=sort_by,
+            expiring_within_days=expiring_within_days,
+            limit=limit,
+            offset=offset,
+            as_of=as_of,
+        )
+
+    @staticmethod
+    async def _compute_branch_wallets(
+        db: AsyncSession,
+        organization_id: uuid.UUID,
+        allowed_branch_ids: Optional[List[uuid.UUID]],
+        requested_branch_id: Optional[uuid.UUID] = None,
+        search: Optional[str] = None,
+        wallet_status: Optional[str] = None,
+        has_balance: Optional[str] = None,
+        sort_by: str = "balance_desc",
+        expiring_within_days: int = 14,
+        limit: int = 25,
+        offset: int = 0,
+        as_of: Optional[datetime] = None,
+    ) -> BranchWalletsListResponse:
+        now_utc = as_of or datetime.now(timezone.utc)
+        soon_cutoff = now_utc + timedelta(days=expiring_within_days)
+
+        effective_branch_ids: Optional[List[uuid.UUID]] = allowed_branch_ids
+        if requested_branch_id is not None:
+            effective_branch_ids = [requested_branch_id]
+
+        if effective_branch_ids is not None and len(effective_branch_ids) == 0:
+            return BranchWalletsListResponse(
+                summary=BranchWalletsSummary(
+                    total_wallet_customers=0,
+                    wallets_with_balance=0,
+                    total_wallet_balance=Decimal("0.00"),
+                    total_available_credits=Decimal("0.00"),
+                    total_carry_forward_credits=Decimal("0.00"),
+                    total_expiring_credits=Decimal("0.00"),
+                    wallets_with_expiring_or_expired=0,
+                ),
+                items=[],
+                total=0,
+                limit=limit,
+                offset=offset,
+            )
+
+        stmt = (
+            select(Wallet, Customer, Branch.name.label("branch_name"))
+            .join(Customer, Customer.id == Wallet.customer_id)
+            .outerjoin(Branch, Branch.id == Customer.preferred_branch_id)
+            .where(
+                Wallet.organization_id == organization_id,
+                Customer.organization_id == organization_id,
+                Customer.deleted_at.is_(None),
+            )
+        )
+
+        if effective_branch_ids is not None:
+            branch_appt_exists = exists(
+                select(Appointment.id).where(
+                    Appointment.customer_id == Customer.id,
+                    Appointment.organization_id == organization_id,
+                    Appointment.branch_id.in_(effective_branch_ids),
+                )
+            )
+            branch_tx_exists = exists(
+                select(WalletTransaction.id).where(
+                    WalletTransaction.customer_id == Customer.id,
+                    WalletTransaction.organization_id == organization_id,
+                    WalletTransaction.branch_id.in_(effective_branch_ids),
+                )
+            )
+            stmt = stmt.where(
+                or_(
+                    Customer.preferred_branch_id.in_(effective_branch_ids),
+                    and_(
+                        Customer.preferred_branch_id.is_(None),
+                        or_(branch_appt_exists, branch_tx_exists),
+                    ),
+                )
+            )
+
+        wallet_rows = (await db.execute(stmt)).all()
+        wallet_ids = [w.id for w, _, _ in wallet_rows]
+
+        txs_by_wallet: Dict[uuid.UUID, List[WalletTransaction]] = {wid: [] for wid in wallet_ids}
+        if wallet_ids:
+            tx_res = await db.execute(
+                select(WalletTransaction)
+                .where(WalletTransaction.wallet_id.in_(wallet_ids))
+                .order_by(desc(WalletTransaction.created_at))
+            )
+            for tx in tx_res.scalars().all():
+                txs_by_wallet.setdefault(tx.wallet_id, []).append(tx)
+
+        all_items: List[BranchWalletCustomerItem] = []
+        total_wallet_balance = Decimal("0.00")
+        total_carry_forward = Decimal("0.00")
+        total_expiring = Decimal("0.00")
+        wallets_with_balance = 0
+        wallets_with_expiring_or_expired = 0
+
+        for wallet, customer, branch_name in wallet_rows:
+            txs = txs_by_wallet.get(wallet.id, [])
+            active_lots = [
+                t
+                for t in txs
+                if (t.remaining_amount or Decimal("0.00")) > Decimal("0.00")
+                and (t.expires_at is None or t.expires_at > now_utc)
+            ]
+            expired_lots = [
+                t
+                for t in txs
+                if (t.remaining_amount or Decimal("0.00")) > Decimal("0.00")
+                and t.expires_at is not None
+                and t.expires_at <= now_utc
+            ]
+
+            available_balance = _round_curr(
+                sum((l.remaining_amount for l in active_lots), Decimal("0.00"))
+            )
+            carry_forward = _round_curr(
+                sum(
+                    (
+                        l.remaining_amount
+                        for l in active_lots
+                        if l.tx_type == "credit_advance_carry"
+                    ),
+                    Decimal("0.00"),
+                )
+            )
+            expiring_amt = _round_curr(
+                sum(
+                    (
+                        l.remaining_amount
+                        for l in active_lots
+                        if l.expires_at is not None and l.expires_at <= soon_cutoff
+                    ),
+                    Decimal("0.00"),
+                )
+            )
+            expired_amt = _round_curr(
+                sum((l.remaining_amount for l in expired_lots), Decimal("0.00"))
+            )
+
+            expiry_dates = [l.expires_at for l in active_lots if l.expires_at is not None]
+            next_expiry_at = min(expiry_dates) if expiry_dates else None
+            last_tx = txs[0] if txs else None
+
+            if available_balance > Decimal("0.00") and expiring_amt > Decimal("0.00"):
+                w_status = "expiring_soon"
+            elif available_balance > Decimal("0.00"):
+                w_status = "active"
+            elif expired_amt > Decimal("0.00"):
+                w_status = "expired"
+            else:
+                w_status = "empty"
+
+            total_wallet_balance += available_balance
+            total_carry_forward += carry_forward
+            total_expiring += expiring_amt
+            if available_balance > Decimal("0.00"):
+                wallets_with_balance += 1
+            if expiring_amt > Decimal("0.00") or expired_amt > Decimal("0.00"):
+                wallets_with_expiring_or_expired += 1
+
+            all_items.append(
+                BranchWalletCustomerItem(
+                    wallet_id=wallet.id,
+                    customer_id=customer.id,
+                    customer_name=customer.full_name,
+                    customer_phone=customer.phone_e164,
+                    preferred_branch_id=customer.preferred_branch_id,
+                    preferred_branch_name=branch_name,
+                    available_balance=available_balance,
+                    cached_balance=available_balance,
+                    carry_forward_credits=carry_forward,
+                    expiring_credits=expiring_amt,
+                    expired_credits=expired_amt,
+                    next_expiry_at=next_expiry_at,
+                    last_transaction_at=last_tx.created_at if last_tx else None,
+                    last_transaction_type=last_tx.tx_type if last_tx else None,
+                    wallet_status=w_status,
+                    currency=wallet.currency,
+                )
+            )
+
+        summary = BranchWalletsSummary(
+            total_wallet_customers=len(all_items),
+            wallets_with_balance=wallets_with_balance,
+            total_wallet_balance=_round_curr(total_wallet_balance),
+            total_available_credits=_round_curr(total_wallet_balance),
+            total_carry_forward_credits=_round_curr(total_carry_forward),
+            total_expiring_credits=_round_curr(total_expiring),
+            wallets_with_expiring_or_expired=wallets_with_expiring_or_expired,
+        )
+
+        filtered = all_items
+        if search and search.strip():
+            q = search.strip().lower()
+            filtered = [
+                item
+                for item in filtered
+                if q in item.customer_name.lower() or q in item.customer_phone.lower()
+            ]
+        if wallet_status and wallet_status != "all":
+            filtered = [item for item in filtered if item.wallet_status == wallet_status]
+        if has_balance == "positive":
+            filtered = [item for item in filtered if item.available_balance > Decimal("0.00")]
+        elif has_balance == "zero":
+            filtered = [item for item in filtered if item.available_balance == Decimal("0.00")]
+
+        if sort_by == "balance_asc":
+            filtered.sort(key=lambda x: (x.available_balance, x.customer_name.lower()))
+        elif sort_by == "recent_tx_desc":
+            min_dt = datetime.min.replace(tzinfo=timezone.utc)
+            filtered.sort(key=lambda x: x.last_transaction_at or min_dt, reverse=True)
+        elif sort_by == "name_asc":
+            filtered.sort(key=lambda x: x.customer_name.lower())
+        else:  # balance_desc
+            filtered.sort(key=lambda x: (x.available_balance, x.customer_name.lower()), reverse=True)
+
+        total = len(filtered)
+        paginated = filtered[offset : offset + limit]
+
+        return BranchWalletsListResponse(
+            summary=summary,
+            items=paginated,
+            total=total,
+            limit=limit,
+            offset=offset,
         )

@@ -158,7 +158,7 @@ class CatalogService:
                 after_state={"name": category.name, "icon": category.icon},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
         await db.refresh(category)
 
         return CategoryResponse(
@@ -223,7 +223,7 @@ class CatalogService:
                 after_state={"name": category.name, "is_active": category.is_active},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
         await db.refresh(category)
 
         # Count services
@@ -277,7 +277,7 @@ class CatalogService:
                 after_state={"name": category.name},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
 
     # =========================================================================
     # SERVICES
@@ -518,7 +518,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
         await db.refresh(service)
 
         return ServiceResponse(
@@ -581,12 +581,23 @@ class CatalogService:
                     )
             service.category_id = data.category_id
 
+        old_default_duration = service.default_duration_min
+        old_default_price = service.default_price
+
         if data.description is not None:
             service.description = data.description.strip() if data.description else None
         if data.default_duration_min is not None:
             service.default_duration_min = data.default_duration_min
+            if data.sync_branch_pricing or data.default_duration_min != old_default_duration:
+                for bs in service.branch_services:
+                    if data.sync_branch_pricing or bs.duration_min == old_default_duration:
+                        bs.duration_min = data.default_duration_min
         if data.default_price is not None:
             service.default_price = data.default_price
+            if data.sync_branch_pricing or data.default_price != old_default_price:
+                for bs in service.branch_services:
+                    if data.sync_branch_pricing or bs.base_price == old_default_price:
+                        bs.base_price = data.default_price
         if data.image_urls is not None:
             service.image_urls = data.image_urls
         if data.is_active is not None:
@@ -612,7 +623,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
         await db.refresh(service)
 
         cat_name = service.category.name if service.category else None
@@ -672,7 +683,7 @@ class CatalogService:
                 after_state={"name": service.name, "soft_deleted": True},
             )
         )
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
 
     # =========================================================================
     # BRANCH SERVICES CONFIGURATION
@@ -843,7 +854,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
         await db.refresh(bs)
 
         cat_name = service.category.name if service.category else None
@@ -927,7 +938,7 @@ class CatalogService:
             )
         )
 
-        await commit_and_invalidate(db, "public:catalog:", "catalog:", "dashboard:", "pricing:")
+        await commit_and_invalidate(db, "public:", "catalog:", "dashboard:", "pricing:", "availability:")
         await db.refresh(sp)
         return ServicePriceResponse.model_validate(sp)
 

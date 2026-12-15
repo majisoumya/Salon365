@@ -217,3 +217,26 @@ async def test_f04_webhook_fails_closed_without_secret_and_disables_test_mode_in
             )
         assert exc_sec.value.code == "WEBHOOK_SECRET_NOT_CONFIGURED"
         assert exc_sec.value.status_code == 503
+
+
+def test_production_security_validation_rejects_dev_defaults():
+    insecure = Settings(APP_ENV="production")
+    with pytest.raises(ValueError, match="SECRET_KEY"):
+        insecure.validate_production_security()
+
+    insecure_cookie = Settings(
+        APP_ENV="production",
+        SECRET_KEY="a" * 32,
+        JWT_SECRET="b" * 32,
+        COOKIE_SECURE=False,
+    )
+    with pytest.raises(ValueError, match="COOKIE_SECURE"):
+        insecure_cookie.validate_production_security()
+
+    secure = Settings(
+        APP_ENV="production",
+        SECRET_KEY="a" * 32,
+        JWT_SECRET="b" * 32,
+        COOKIE_SECURE=True,
+    )
+    secure.validate_production_security()

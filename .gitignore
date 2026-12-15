@@ -26,6 +26,11 @@ eggs/
 lib/
 !frontend/lib/
 !frontend-admin/lib/
+!frontend-owner/lib/
+!frontend-branch-manager/lib/
+!frontend-receptionist/lib/
+!frontend-stylist/lib/
+!packages/**/lib/
 lib64/
 parts/
 sdist/

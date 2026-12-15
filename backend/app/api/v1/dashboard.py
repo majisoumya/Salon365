@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.deps import get_current_user
+from app.core.errors import AppException
 from app.db.session import get_db
 from app.models.audit import AuditLog
 from app.models.catalog import Service, ServiceCategory
@@ -122,7 +123,7 @@ async def get_dashboard_summary(
     """
     from app.core.cache import cached_fetch
 
-    # 1. Resolve Target Branch ID
+    # 1. Resolve Target Branch ID and enforce branch isolation
     target_branch_uuid: Optional[uuid.UUID] = branch_id
     if not target_branch_uuid and x_branch_id:
         try:
@@ -130,11 +131,28 @@ async def get_dashboard_summary(
         except ValueError:
             target_branch_uuid = None
 
-    cache_key = f"dashboard:summary:{current_user.organization_id}:{target_branch_uuid or 'default'}"
+    if not current_user.is_owner:
+        assigned_branches = [r.branch_id for r in current_user.roles if r.branch_id is not None]
+        if target_branch_uuid is not None:
+            if not current_user.can_access_branch(target_branch_uuid):
+                raise AppException(
+                    code="BRANCH_ACCESS_DENIED",
+                    message="You do not have access to the requested branch.",
+                    status_code=403,
+                )
+        elif assigned_branches:
+            target_branch_uuid = assigned_branches[0]
+
+    scope_tag = "owner" if current_user.is_owner else "branch"
+    cache_key = f"dashboard:summary:{current_user.organization_id}:{scope_tag}:{target_branch_uuid or 'default'}"
 
     async def _load() -> DashboardSummaryResponse:
         # 2. Combined Single-Round-Trip Aggregate Query (Org Name + 6 KPI Counts)
         org_id = current_user.organization_id
+        staff_filter = [Staff.organization_id == org_id, Staff.deleted_at.is_(None), Staff.is_active.is_(True)]
+        if not current_user.is_owner and target_branch_uuid is not None:
+            staff_filter.append(Staff.branch_id == target_branch_uuid)
+
         agg_stmt = select(
             Organization.name.label("org_name"),
             select(func.count(Branch.id))
@@ -142,7 +160,7 @@ async def get_dashboard_summary(
             .scalar_subquery()
             .label("total_branches"),
             select(func.count(Staff.id))
-            .where(Staff.organization_id == org_id, Staff.deleted_at.is_(None), Staff.is_active.is_(True))
+            .where(*staff_filter)
             .scalar_subquery()
             .label("total_staff"),
             select(func.count(AuditLog.id))
@@ -243,4 +261,4 @@ async def get_dashboard_summary(
             modules=MODULE_ROADMAP,
         )
 
-    return await cached_fetch(db, cache_key, 15.0, _load)
+    return await cached_fetch(db, cache_key, 45.0, _load)

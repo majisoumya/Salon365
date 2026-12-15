@@ -5,6 +5,7 @@ slow-changing reference data (public branches, catalog, staff lists, settings,
 staff RBAC profiles, and short-lived dashboard counters).
 """
 
+import asyncio
 import logging
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -68,7 +69,8 @@ class TTLCache:
                 self._store.pop(k, None)
 
 
-app_cache = TTLCache(max_entries=2048)
+app_cache = TTLCache(max_entries=4096)
+_in_flight_loads: Dict[str, asyncio.Task] = {}
 
 
 def is_cacheable_db(db: Any) -> bool:
@@ -91,16 +93,28 @@ async def cached_fetch(
     hit, val = app_cache.get(key)
     if hit:
         return val
-    try:
-        val = await loader()
-        app_cache.set(key, val, ttl_seconds=ttl_seconds)
-        return val
-    except (OSError, SQLAlchemyError) as exc:
-        stale_hit, stale_val = app_cache.get_stale(key)
-        if stale_hit:
-            logger.warning("Serving stale cache for %s due to transient DB error: %s", key, exc)
-            return stale_val
-        raise
+
+    existing_task = _in_flight_loads.get(key)
+    if existing_task is not None and not existing_task.done():
+        return await asyncio.shield(existing_task)
+
+    async def _run() -> Any:
+        try:
+            val = await loader()
+            app_cache.set(key, val, ttl_seconds=ttl_seconds)
+            return val
+        except (OSError, SQLAlchemyError) as exc:
+            stale_hit, stale_val = app_cache.get_stale(key)
+            if stale_hit:
+                logger.warning("Serving stale cache for %s due to transient DB error: %s", key, exc)
+                return stale_val
+            raise
+        finally:
+            _in_flight_loads.pop(key, None)
+
+    task = asyncio.create_task(_run())
+    _in_flight_loads[key] = task
+    return await asyncio.shield(task)
 
 
 async def commit_and_invalidate(db: Any, *prefixes: str) -> None:

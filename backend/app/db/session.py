@@ -32,6 +32,8 @@ def get_engine() -> AsyncEngine:
             db_url = db_url.replace("postgres://", "postgresql+asyncpg://", 1)
 
         connect_args: dict = {"timeout": 10}
+        if settings.DATABASE_SSL_MODE.lower() in ("require", "verify-ca", "verify-full"):
+            connect_args["ssl"] = "require"
         # In Supabase transaction pooler (port 6543) / Supavisor / Vercel serverless,
         # disable asyncpg statement caches and use unique prepared statement names
         # to prevent DuplicatePreparedStatementError under pgbouncer transaction mode.

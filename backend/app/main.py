@@ -110,6 +110,10 @@ def create_app() -> FastAPI:
     # Mount Root Health Endpoints (for Kubernetes / load balancers)
     app.include_router(root_health_router)
 
+    @app.get("/", include_in_schema=False)
+    async def root_status():
+        return {"service": settings.APP_NAME, "status": "ok", "health": "/health"}
+
     # Mount API v1
     app.include_router(api_v1_router, prefix="/api")
 

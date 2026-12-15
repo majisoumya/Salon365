@@ -2,6 +2,7 @@
 
 import logging
 import os
+import uuid
 from typing import AsyncGenerator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -31,10 +32,13 @@ def get_engine() -> AsyncEngine:
             db_url = db_url.replace("postgres://", "postgresql+asyncpg://", 1)
 
         connect_args: dict = {"timeout": 10}
-        # In Supabase transaction pooler (port 6543) or Supavisor, prepared statements must be disabled
-        if ":6543" in db_url or "pooler.supabase.com" in db_url:
+        # In Supabase transaction pooler (port 6543) / Supavisor / Vercel serverless,
+        # disable asyncpg statement caches and use unique prepared statement names
+        # to prevent DuplicatePreparedStatementError under pgbouncer transaction mode.
+        if ":6543" in db_url or "pooler.supabase.com" in db_url or os.getenv("VERCEL"):
             connect_args["statement_cache_size"] = 0
             connect_args["prepared_statement_cache_size"] = 0
+            connect_args["prepared_statement_name_func"] = lambda: f"__asyncpg_{uuid.uuid4()}__"
 
         if os.getenv("VERCEL"):
             _engine = create_async_engine(

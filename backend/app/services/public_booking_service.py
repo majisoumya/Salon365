@@ -495,7 +495,7 @@ class PublicBookingService:
                 except Exception as ne:
                     logger.warning(f"Could not dispatch online booking confirmation: {ne}")
 
-            if "PYTEST_CURRENT_TEST" in os.environ:
+            if "PYTEST_CURRENT_TEST" in os.environ or os.getenv("VERCEL"):
                 await _dispatch_notifications_bg(organization_id, appt_id)
             else:
                 asyncio.create_task(_dispatch_notifications_bg(organization_id, appt_id))

@@ -1,6 +1,7 @@
 """Async Database Engine and Session Factory."""
 
 import logging
+import os
 from typing import AsyncGenerator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 
@@ -34,16 +36,24 @@ def get_engine() -> AsyncEngine:
             connect_args["statement_cache_size"] = 0
             connect_args["prepared_statement_cache_size"] = 0
 
-        _engine = create_async_engine(
-            db_url,
-            pool_size=max(settings.DATABASE_POOL_SIZE, 20),
-            max_overflow=max(settings.DATABASE_MAX_OVERFLOW, 20),
-            pool_pre_ping=False,
-            pool_recycle=120,
-            pool_timeout=15,
-            echo=False,
-            connect_args=connect_args,
-        )
+        if os.getenv("VERCEL"):
+            _engine = create_async_engine(
+                db_url,
+                poolclass=NullPool,
+                echo=False,
+                connect_args=connect_args,
+            )
+        else:
+            _engine = create_async_engine(
+                db_url,
+                pool_size=max(settings.DATABASE_POOL_SIZE, 20),
+                max_overflow=max(settings.DATABASE_MAX_OVERFLOW, 20),
+                pool_pre_ping=False,
+                pool_recycle=120,
+                pool_timeout=15,
+                echo=False,
+                connect_args=connect_args,
+            )
     return _engine
 
 

@@ -3,10 +3,17 @@
 import logging
 import os
 import socket
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncGenerator
+
+# Ensure `backend/` is on sys.path when Vercel imports `app/main.py` directly.
+_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -66,8 +73,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
     if "PYTEST_CURRENT_TEST" not in os.environ:
         settings.validate_production_security()
-        # Pre-warm PostgreSQL connection pool to avoid cold TLS/pooler latency on first user hit
-        await check_db_connection()
+        # Pre-warm PostgreSQL connection pool for persistent servers (skip on Vercel NullPool cold starts)
+        if not os.getenv("VERCEL"):
+            await check_db_connection()
     yield
 
 

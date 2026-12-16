@@ -823,6 +823,15 @@ class ReceptionistService:
 
         updated_state = dict(final_state.get("updated_conv_state") or existing_state)
         updated_state["recent_turn_timestamps"] = recent_ts[-25:]
+        from app.services.ai.mcp_bridge import build_interactive_buttons, sync_durable_conversation_state
+
+        updated_state = sync_durable_conversation_state(
+            updated_state,
+            conv=conv,
+            last_message_id=idempotency_key,
+            escalated=escalated,
+            escalation_reason=escalation_reason,
+        )
         conv.state = updated_state
         conv.updated_at = datetime.now(timezone.utc)
 
@@ -894,16 +903,18 @@ class ReceptionistService:
             except Exception as exc:
                 logger.warning("Failed staff escalation notification dispatch: %s", exc)
 
-        # 6. Optional WhatsApp Outbound Dispatch
+        # 6. Optional WhatsApp Outbound Dispatch (interactive buttons when awaiting confirmation)
         outbound_wa_id: Optional[str] = None
         if send_whatsapp_reply and reply_text and turn_status != "paused_human":
+            interactive_buttons = build_interactive_buttons(updated_state, escalated=escalated)
             wa_msg = await WhatsAppService.send_message(
                 db=db,
                 organization_id=organization_id,
                 branch_id=branch.id,
                 to_phone=normalized_phone,
-                msg_type="text",
+                msg_type="interactive" if interactive_buttons else "text",
                 body=reply_text,
+                buttons=interactive_buttons,
                 idempotency_key=f"ai_turn:{conv.id}:{updated_state.get('turn_count', 0)}",
                 provider=whatsapp_provider,
             )

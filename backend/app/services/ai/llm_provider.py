@@ -555,11 +555,19 @@ class FakeLLMProvider(LLMProvider):
 def get_receptionist_llm_provider() -> LLMProvider:
     """Returns configured receptionist LLM adapter without inventing API credentials."""
     settings = get_settings()
-    if (settings.LLM_PROVIDER or "fake").strip().lower() == "openai" and settings.LLM_API_KEY:
+    provider = (settings.LLM_PROVIDER or "fake").strip().lower()
+    if provider in ("openai", "openai_compat", "groq") and settings.LLM_API_KEY:
+        base_url = settings.LLM_BASE_URL
+        model_name = settings.LLM_MODEL_RECEPTIONIST
+        if provider == "groq":
+            if not base_url or "api.openai.com" in base_url:
+                base_url = "https://api.groq.com/openai/v1"
+            if not model_name or model_name.startswith("gpt-"):
+                model_name = "llama-3.3-70b-versatile"
         return OpenAICompatibleLLMProvider(
             api_key=settings.LLM_API_KEY,
-            model_name=settings.LLM_MODEL_RECEPTIONIST,
-            base_url=settings.LLM_BASE_URL,
+            model_name=model_name,
+            base_url=base_url,
             timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
         )
     return FakeLLMProvider()

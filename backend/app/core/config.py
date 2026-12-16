@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=("../.env", ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -58,7 +58,7 @@ class Settings(BaseSettings):
 
     # WhatsApp Cloud API
     WHATSAPP_PROVIDER: str = Field(default="fake")
-    WHATSAPP_COMPANY_PHONE: str = Field(default="8670430881")
+    WHATSAPP_COMPANY_PHONE: str = Field(default="5556535489")
     WHATSAPP_API_VERSION: str = Field(default="v21.0")
     WHATSAPP_ACCESS_TOKEN: str = Field(default="")
     WHATSAPP_PHONE_NUMBER_ID: str = Field(default="")
@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = Field(default="INFO")
     LOG_FORMAT: str = Field(default="json")
     SENTRY_DSN: str = Field(default="")
+
+    # Embedded Custom MCP Server
+    MCP_API_KEY: str = Field(default="")
 
     @property
     def allowed_origins_list(self) -> List[str]:

@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 from app.api.v1.health import router as root_health_router
 from app.api.v1.router import api_v1_router
+from app.mcp.server import mcp_router
 from app.core.config import get_settings
 from app.core.errors import AppException, app_exception_handler, generic_exception_handler
 from app.core.logging import setup_logging
@@ -116,6 +117,9 @@ def create_app() -> FastAPI:
 
     # Mount API v1
     app.include_router(api_v1_router, prefix="/api")
+
+    # Mount Embedded Stateless Streamable HTTP MCP Server (/mcp and /mcp/)
+    app.include_router(mcp_router)
 
     return app
 

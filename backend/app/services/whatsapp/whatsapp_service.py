@@ -388,6 +388,13 @@ class WhatsAppService:
             preview_text = msg.body or (f"[{msg.msg_type}]" if msg.msg_type != "text" else "[message]")
             conv.last_message_preview = preview_text[:250]
             conv.unread_count = (conv.unread_count or 0) + 1
+            conv_state = dict(conv.state or {})
+            conv_state["last_processed_message_id"] = msg.wa_message_id
+            conv_state["whatsapp_number"] = conv.wa_phone
+            conv_state["branch_id"] = str(conv.branch_id)
+            if conv.customer_id:
+                conv_state["customer_id"] = str(conv.customer_id)
+            conv.state = conv_state
             conv.updated_at = now_utc
 
             db_msg = WhatsAppMessage(

@@ -61,7 +61,7 @@ def get_whatsapp_provider() -> WhatsAppProvider:
     """Resolves configured WhatsApp provider adapter without inventing credentials."""
     settings = get_settings()
     provider_mode = (settings.WHATSAPP_PROVIDER or "fake").strip().lower()
-    if provider_mode == "meta_cloud":
+    if provider_mode in ("meta_cloud", "cloud_api"):
         return MetaCloudWhatsAppProvider(
             access_token=settings.WHATSAPP_ACCESS_TOKEN,
             default_phone_number_id=settings.WHATSAPP_PHONE_NUMBER_ID,
@@ -299,6 +299,7 @@ class WhatsAppService:
         statuses_processed = 0
         duplicates_ignored = 0
         opt_outs_processed = 0
+        pending_ai_turns: List[Dict[str, Any]] = []
 
         # 1. Process Inbound Messages (deduplicated by wa_message_id)
         for msg in parsed.messages:
@@ -426,6 +427,25 @@ class WhatsAppService:
                 },
             )
             messages_processed += 1
+            if (
+                adapter.provider_name == "meta_cloud"
+                and normalized_body not in OPT_OUT_KEYWORDS
+                and normalized_body not in OPT_IN_KEYWORDS
+                and msg.msg_type in ("text", "interactive")
+            ):
+                inbound_text = (msg.interactive_reply_title or msg.body or "").strip()
+                if inbound_text:
+                    pending_ai_turns.append(
+                        {
+                            "organization_id": branch.organization_id,
+                            "branch_id": branch.id,
+                            "from_phone": msg.from_phone_e164,
+                            "message_text": inbound_text,
+                            "msg_type": msg.msg_type,
+                            "conversation_id": conv.id,
+                            "idempotency_key": f"wa-ai:{msg.wa_message_id}",
+                        }
+                    )
             logger.info(
                 "Persisted inbound WhatsApp message wa_message_id=%s branch=%s sender=%s type=%s",
                 msg.wa_message_id,
@@ -531,6 +551,31 @@ class WhatsAppService:
             )
 
         await db.commit()
+
+        if pending_ai_turns and isinstance(db, AsyncSession):
+            from app.services.ai.receptionist_graph import ReceptionistService
+
+            for turn in pending_ai_turns:
+                try:
+                    await ReceptionistService.handle_turn(
+                        db=db,
+                        organization_id=turn["organization_id"],
+                        branch_id=turn["branch_id"],
+                        from_phone=turn["from_phone"],
+                        message_text=turn["message_text"],
+                        msg_type=turn["msg_type"],
+                        conversation_id=turn["conversation_id"],
+                        idempotency_key=turn["idempotency_key"],
+                        send_whatsapp_reply=True,
+                        whatsapp_provider=adapter,
+                    )
+                except Exception as ai_exc:
+                    logger.warning(
+                        "WhatsApp AI auto-reply failed for conv=%s: %s",
+                        turn["conversation_id"],
+                        ai_exc,
+                    )
+
         return {
             "provider": adapter.provider_name,
             "messages_processed": messages_processed,

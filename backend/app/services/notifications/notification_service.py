@@ -661,12 +661,18 @@ class NotificationService:
             filename=f"salon360-receipt-{booking_ref}.html",
         )
 
-        with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=5) as server:
-            if app_settings.SMTP_USE_TLS and app_settings.SMTP_PORT != 1025:
-                server.starttls()
-            if app_settings.SMTP_USERNAME and app_settings.SMTP_PASSWORD:
-                server.login(app_settings.SMTP_USERNAME, app_settings.SMTP_PASSWORD)
-            server.send_message(msg)
+        if app_settings.SMTP_PORT == 465:
+            with smtplib.SMTP_SSL(host, app_settings.SMTP_PORT, timeout=7) as server:
+                if app_settings.SMTP_USERNAME and app_settings.SMTP_PASSWORD:
+                    server.login(app_settings.SMTP_USERNAME, app_settings.SMTP_PASSWORD)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, app_settings.SMTP_PORT, timeout=7) as server:
+                if app_settings.SMTP_USE_TLS and app_settings.SMTP_PORT != 1025:
+                    server.starttls()
+                if app_settings.SMTP_USERNAME and app_settings.SMTP_PASSWORD:
+                    server.login(app_settings.SMTP_USERNAME, app_settings.SMTP_PASSWORD)
+                server.send_message(msg)
         return True
 
     @staticmethod
@@ -728,7 +734,7 @@ class NotificationService:
                     start_at,
                     end_at,
                 ),
-                timeout=6.0,
+                timeout=8.0,
             )
             if sent_via_smtp:
                 logger.info(

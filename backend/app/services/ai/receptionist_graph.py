@@ -915,7 +915,11 @@ class ReceptionistService:
                 msg_type="interactive" if interactive_buttons else "text",
                 body=reply_text,
                 buttons=interactive_buttons,
-                idempotency_key=f"ai_turn:{conv.id}:{updated_state.get('turn_count', 0)}",
+                idempotency_key=(
+                    f"ai_turn:{conv.id}:{idempotency_key}"
+                    if idempotency_key
+                    else f"ai_turn:{conv.id}:{updated_state.get('turn_count', 0)}"
+                ),
                 provider=whatsapp_provider,
             )
             outbound_wa_id = wa_msg.wa_message_id

@@ -565,7 +565,7 @@ def get_receptionist_llm_provider() -> LLMProvider:
             if not base_url or "api.openai.com" in base_url:
                 base_url = "https://api.groq.com/openai/v1"
             if not model_name or model_name.startswith("gpt-"):
-                model_name = "llama-3.3-70b-versatile"
+                model_name = "openai/gpt-oss-20b"
         return OpenAICompatibleLLMProvider(
             api_key=settings.LLM_API_KEY,
             model_name=model_name,

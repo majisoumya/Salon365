@@ -2,7 +2,7 @@
 
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, require_permission
@@ -272,6 +272,7 @@ async def create_service_price(
 @public_catalog_router.get("", response_model=PublicBranchCatalogResponse)
 async def get_public_catalog(
     branch_identifier: str,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -279,4 +280,5 @@ async def get_public_catalog(
     No authentication required. Returns active services grouped by category with duration
     and branch-specific pricing.
     """
+    response.headers["Cache-Control"] = "public, s-maxage=60, stale-while-revalidate=300"
     return await CatalogService.get_public_catalog(db=db, branch_identifier=branch_identifier)

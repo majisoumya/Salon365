@@ -42,13 +42,15 @@ function writeStorage<T>(key: string, data: T) {
   }
 }
 
+const FRESH_MS = 30_000;
+
 async function fetchJsonWithSWR<T>(key: string, path: string): Promise<T> {
   const cached = readStorage<T>(key);
 
   const triggerNetwork = () => {
     const existing = inflight.get(key);
     if (existing) return existing as Promise<T>;
-    const req = fetch(`${API_BASE_URL}${path}`, { cache: "no-store" })
+    const req = fetch(`${API_BASE_URL}${path}`)
       .then(async (res) => {
         if (!res.ok) throw new Error(`Request failed (${res.status})`);
         const json = (await res.json()) as T;
@@ -65,6 +67,13 @@ async function fetchJsonWithSWR<T>(key: string, path: string): Promise<T> {
     inflight.set(key, req);
     return req;
   };
+
+  if (cached) {
+    if (Date.now() - cached.ts > FRESH_MS) {
+      void triggerNetwork().catch(() => {});
+    }
+    return cached.data;
+  }
 
   return triggerNetwork();
 }

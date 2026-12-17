@@ -153,6 +153,7 @@ class UpstashRestCache:
 
     def __init__(self) -> None:
         self._client: Optional[httpx.AsyncClient] = None
+        self._ns_ver_cache: Dict[str, Tuple[float, str]] = {}
         self.metrics: Dict[str, Any] = {
             "hits": 0,
             "l1_hits": 0,
@@ -208,16 +209,27 @@ class UpstashRestCache:
     def _ns_name(key: str) -> str:
         return key.split(":", 1)[0] + ":" if ":" in key else "global:"
 
+    async def _get_ns_version(self, prefix: str, ns: str) -> Optional[str]:
+        ns_key = f"{prefix}:ns:{ns}"
+        cached = self._ns_ver_cache.get(ns_key)
+        now = time.monotonic()
+        if cached and now < cached[0]:
+            return cached[1]
+        res = await self._pipeline([["GET", ns_key]])
+        if not res or not isinstance(res, list):
+            return None
+        ver = str((res[0] or {}).get("result") or "1")
+        self._ns_ver_cache[ns_key] = (now + 2.0, ver)
+        return ver
+
     async def get_versioned(self, key: str) -> Tuple[bool, Any, Optional[str]]:
         _, _, prefix, enabled = self._credentials()
         if not enabled:
             return False, None, None
         ns = self._ns_name(key)
-        ns_key = f"{prefix}:ns:{ns}"
-        res = await self._pipeline([["GET", ns_key]])
-        if not res or not isinstance(res, list):
+        ver = await self._get_ns_version(prefix, ns)
+        if ver is None:
             return False, None, None
-        ver = str((res[0] or {}).get("result") or "1")
         full_key = f"{prefix}:{ns}v{ver}:{key}"
         val_res = await self._pipeline([["GET", full_key]])
         if not val_res or not isinstance(val_res, list):
@@ -239,9 +251,7 @@ class UpstashRestCache:
             return
         if full_key is None:
             ns = self._ns_name(key)
-            ns_key = f"{prefix}:ns:{ns}"
-            ver_res = await self._pipeline([["GET", ns_key]])
-            ver = str((ver_res[0] or {}).get("result") or "1") if ver_res else "1"
+            ver = await self._get_ns_version(prefix, ns) or "1"
             full_key = f"{prefix}:{ns}v{ver}:{key}"
         await self._pipeline([["SET", full_key, encoded, "EX", max(1, int(ttl_seconds))]])
 
@@ -250,6 +260,8 @@ class UpstashRestCache:
         if not enabled or not prefixes:
             return
         namespaces = sorted({self._ns_name(p) for p in prefixes})
+        for ns in namespaces:
+            self._ns_ver_cache.pop(f"{prefix}:ns:{ns}", None)
         cmds = [["INCR", f"{prefix}:ns:{ns}"] for ns in namespaces]
         await self._pipeline(cmds)
 

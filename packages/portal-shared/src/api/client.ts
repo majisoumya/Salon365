@@ -201,8 +201,9 @@ interface CachedPortalEntry {
   permissionVersion?: string | null;
 }
 
-const PORTAL_CACHE_TTL_MS = 25_000;
-const PORTAL_MAX_CACHE_ENTRIES = 200;
+const PORTAL_CACHE_TTL_MS = 30_000;
+const PORTAL_STALE_TTL_MS = 120_000;
+const PORTAL_MAX_CACHE_ENTRIES = 250;
 const portalGetCache = new Map<string, CachedPortalEntry>();
 const portalInFlightGets = new Map<string, Promise<CachedPortalEntry>>();
 
@@ -257,7 +258,8 @@ export function createPortalApiClient(
 
     if (isCacheableGet) {
       const cached = portalGetCache.get(cacheKey);
-      if (cached && Date.now() - cached.ts < PORTAL_CACHE_TTL_MS) {
+      const age = cached ? Date.now() - cached.ts : Infinity;
+      if (cached && age < PORTAL_CACHE_TTL_MS) {
         return new Response(cached.bodyText, {
           status: cached.status,
           statusText: cached.statusText,
@@ -265,65 +267,67 @@ export function createPortalApiClient(
         });
       }
 
-      const inFlight = portalInFlightGets.get(cacheKey);
-      if (inFlight) {
-        const entry = await inFlight;
-        return new Response(entry.bodyText, {
-          status: entry.status,
-          statusText: entry.statusText,
-          headers: { "Content-Type": entry.contentType },
+      const startNetworkLoad = (): Promise<CachedPortalEntry> => {
+        const existing = portalInFlightGets.get(cacheKey);
+        if (existing) return existing;
+        const loadPromise = (async (): Promise<CachedPortalEntry> => {
+          let res = await fetch(target, {
+            ...init,
+            headers: buildHeaders(getToken()),
+            credentials: "include",
+          });
+          if (res.status === 401 && refreshAccessToken) {
+            const freshToken = await refreshAccessToken();
+            if (freshToken) {
+              res = await fetch(target, {
+                ...init,
+                headers: buildHeaders(freshToken),
+                credentials: "include",
+              });
+            }
+          }
+          const bodyText = await res.text();
+          const entry: CachedPortalEntry = {
+            ts: Date.now(),
+            status: res.status,
+            statusText: res.statusText,
+            contentType: res.headers.get("Content-Type") || "application/json",
+            bodyText,
+            permissionVersion: res.headers.get("X-Permission-Version"),
+          };
+          if (res.ok) {
+            if (portalGetCache.size >= PORTAL_MAX_CACHE_ENTRIES) {
+              const firstKey = portalGetCache.keys().next().value;
+              if (firstKey) portalGetCache.delete(firstKey);
+            }
+            portalGetCache.set(cacheKey, entry);
+          }
+          return entry;
+        })().finally(() => {
+          portalInFlightGets.delete(cacheKey);
+        });
+        portalInFlightGets.set(cacheKey, loadPromise);
+        return loadPromise;
+      };
+
+      if (cached && age < PORTAL_STALE_TTL_MS) {
+        void startNetworkLoad().catch(() => {});
+        return new Response(cached.bodyText, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers: { "Content-Type": cached.contentType },
         });
       }
 
-      const loadPromise = (async (): Promise<CachedPortalEntry> => {
-        let res = await fetch(target, {
-          ...init,
-          headers: buildHeaders(getToken()),
-          credentials: "include",
-        });
-        if (res.status === 401 && refreshAccessToken) {
-          const freshToken = await refreshAccessToken();
-          if (freshToken) {
-            res = await fetch(target, {
-              ...init,
-              headers: buildHeaders(freshToken),
-              credentials: "include",
-            });
-          }
-        }
-        const bodyText = await res.text();
-        const entry: CachedPortalEntry = {
-          ts: Date.now(),
-          status: res.status,
-          statusText: res.statusText,
-          contentType: res.headers.get("Content-Type") || "application/json",
-          bodyText,
-          permissionVersion: res.headers.get("X-Permission-Version"),
-        };
-        if (res.ok) {
-          if (portalGetCache.size >= PORTAL_MAX_CACHE_ENTRIES) {
-            const firstKey = portalGetCache.keys().next().value;
-            if (firstKey) portalGetCache.delete(firstKey);
-          }
-          portalGetCache.set(cacheKey, entry);
-        }
-        return entry;
-      })();
-
-      portalInFlightGets.set(cacheKey, loadPromise);
-      try {
-        const entry = await loadPromise;
-        if (entry.status >= 200 && entry.status < 300 && entry.permissionVersion && onPermissionVersion) {
-          onPermissionVersion(entry.permissionVersion);
-        }
-        return new Response(entry.bodyText, {
-          status: entry.status,
-          statusText: entry.statusText,
-          headers: { "Content-Type": entry.contentType },
-        });
-      } finally {
-        portalInFlightGets.delete(cacheKey);
+      const entry = await startNetworkLoad();
+      if (entry.status >= 200 && entry.status < 300 && entry.permissionVersion && onPermissionVersion) {
+        onPermissionVersion(entry.permissionVersion);
       }
+      return new Response(entry.bodyText, {
+        status: entry.status,
+        statusText: entry.statusText,
+        headers: { "Content-Type": entry.contentType },
+      });
     }
 
     if (

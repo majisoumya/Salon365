@@ -2,7 +2,7 @@
 
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, require_permission
@@ -346,6 +346,7 @@ async def assign_staff_services(
 @public_staff_router.get("", response_model=List[PublicStaffItem])
 async def get_public_staff(
     branch_identifier: str,
+    response: Response,
     service_id: Optional[uuid.UUID] = Query(None, description="Optional service filter"),
     db: AsyncSession = Depends(get_db),
 ):
@@ -353,6 +354,7 @@ async def get_public_staff(
     Public endpoint for WhatsApp receptionist bot and customer self-booking widget.
     No authentication required. Returns active, bookable staff at the branch.
     """
+    response.headers["Cache-Control"] = "public, s-maxage=60, stale-while-revalidate=300"
     return await StaffManagementService.get_public_staff(
         db=db, branch_identifier=branch_identifier, branch_service_id=service_id
     )

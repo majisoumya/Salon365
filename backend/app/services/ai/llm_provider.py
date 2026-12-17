@@ -132,20 +132,35 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-            resp = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
+        candidate_models = [self.model_name]
+        if "api.groq.com" in self.base_url:
+            for alt in ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"):
+                if alt not in candidate_models:
+                    candidate_models.append(alt)
 
-        if resp.status_code >= 400:
-            err_preview = resp.text[:300] if resp.text else ""
-            logger.warning("LLM API returned HTTP %s (%s): %s", resp.status_code, self.model_name, err_preview)
-            raise RuntimeError(f"LLM API returned HTTP {resp.status_code}: {err_preview}")
+        resp = None
+        used_model = self.model_name
+        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            for model_candidate in candidate_models:
+                used_model = model_candidate
+                payload["model"] = model_candidate
+                resp = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                if resp.status_code != 429:
+                    break
+                logger.warning("Groq TPM rate limit (429) on %s; trying next model bucket", model_candidate)
+
+        if resp is None or resp.status_code >= 400:
+            err_preview = resp.text[:300] if (resp is not None and resp.text) else ""
+            status_code = resp.status_code if resp is not None else "unknown"
+            logger.warning("LLM API returned HTTP %s (%s): %s", status_code, used_model, err_preview)
+            raise RuntimeError(f"LLM API returned HTTP {status_code}: {err_preview}")
 
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]

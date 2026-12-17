@@ -94,19 +94,43 @@ def build_interactive_buttons(
     state: Dict[str, Any],
     escalated: bool,
 ) -> Optional[List[InteractiveButton]]:
-    """Builds WhatsApp interactive reply buttons (max 3, <=20 chars) when awaiting confirmation."""
+    """Builds WhatsApp interactive reply buttons (max 3, <=20 chars) for confirmations or slot picks."""
     if escalated:
         return None
     wm = state.get("working_memory") or {}
     pending = wm.get("pending_action")
-    if not isinstance(pending, dict) or not pending:
-        return None
+    if isinstance(pending, dict) and pending:
+        action_type = str(pending.get("action") or "confirm")
+        if action_type in ("create_booking", "reschedule_booking", "cancel_booking"):
+            return [
+                InteractiveButton(id="confirm_yes", title="Confirm"),
+                InteractiveButton(id="change_option", title="Change"),
+                InteractiveButton(id="talk_staff", title="Talk to Staff"),
+            ]
 
-    action_type = str(pending.get("action") or "confirm")
-    if action_type in ("create_booking", "reschedule_booking", "cancel_booking"):
-        return [
-            InteractiveButton(id="confirm_yes", title="Confirm"),
-            InteractiveButton(id="change_option", title="Change"),
-            InteractiveButton(id="talk_staff", title="Talk to Staff"),
-        ]
+    # When slots were fetched on this turn (and no confirmation is pending), offer top 3 slots as buttons.
+    facts = state.get("last_tool_facts") or {}
+    outputs = facts.get("outputs") if isinstance(facts, dict) else None
+    if isinstance(outputs, list):
+        for out in reversed(outputs):
+            if isinstance(out, dict) and out.get("tool") == "get_available_slots" and out.get("ok"):
+                slots = out.get("slots") or []
+                buttons: List[InteractiveButton] = []
+                seen_titles = set()
+                for idx, slot in enumerate(slots):
+                    if not isinstance(slot, dict):
+                        continue
+                    t_str = str(slot.get("local_start_time") or "").strip()
+                    staff_first = str(slot.get("staff_name") or "").strip().split(" ")[0]
+                    if not t_str:
+                        continue
+                    title = f"{t_str} ({staff_first})" if staff_first and len(f"{t_str} ({staff_first})") <= 20 else t_str[:20]
+                    if title in seen_titles:
+                        continue
+                    seen_titles.add(title)
+                    buttons.append(InteractiveButton(id=f"slot_{idx}_{t_str[:10]}", title=title))
+                    if len(buttons) == 3:
+                        break
+                if buttons:
+                    return buttons
     return None

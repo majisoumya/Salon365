@@ -356,7 +356,9 @@ class ReceptionistService:
                 tz = ZoneInfo(state.get("branch_timezone") or "Asia/Kolkata")
             except Exception:
                 tz = ZoneInfo("Asia/Kolkata")
-            local_today = datetime.now(tz).strftime("%Y-%m-%d")
+            now_local = datetime.now(tz)
+            local_today = now_local.strftime("%Y-%m-%d")
+            local_tomorrow = (now_local + timedelta(days=1)).strftime("%Y-%m-%d")
             pending_conf = (state.get("conv_state") or {}).get("pending_confirmation")
             pending_line = ""
             if isinstance(pending_conf, dict) and pending_conf.get("confirmation_id"):
@@ -370,7 +372,12 @@ class ReceptionistService:
             system_prompt = (
                 f"{system_prompt}\n\n"
                 f"## Runtime Turn Context (Server-Provided)\n"
-                f"- Local branch date today: {local_today}\n"
+                f"- Local branch date today: {local_today} (tomorrow: {local_tomorrow})\n"
+                f"- When a customer wants to book a service or asks for available slots without specifying a date, "
+                f"do NOT ask them for a date first: call `get_services` (to get the real service name/price/ID) and "
+                f"immediately call `get_available_slots` for {local_today} (and {local_tomorrow} if today is closed or full).\n"
+                f"- Always state the exact service name and ₹ price from `get_services` and list the available slot times "
+                f"with stylist names from `get_available_slots`, letting them tap a quick-reply button or reply with a time.\n"
                 f"- Write actions (`create_booking`, `reschedule_booking`, `cancel_booking`) require a prior "
                 f"`prepare_*` call and explicit confirmation from the customer in a subsequent turn.\n"
                 f"- Payment link generation is NOT enabled; use `escalate_to_staff` if needed."

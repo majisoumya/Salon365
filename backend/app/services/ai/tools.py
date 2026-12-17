@@ -650,7 +650,7 @@ async def _tool_get_available_slots(
                 starts_at=s.start_at,
             ),
         }
-        for s in avail.slots[:6]
+        for s in avail.slots[:4]
     ]
     return {
         "ok": True,

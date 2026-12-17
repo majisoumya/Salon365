@@ -143,7 +143,9 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             )
 
         if resp.status_code >= 400:
-            raise RuntimeError(f"LLM API returned HTTP {resp.status_code}")
+            err_preview = resp.text[:300] if resp.text else ""
+            logger.warning("LLM API returned HTTP %s (%s): %s", resp.status_code, self.model_name, err_preview)
+            raise RuntimeError(f"LLM API returned HTTP {resp.status_code}: {err_preview}")
 
         data = resp.json()
         choice = (data.get("choices") or [{}])[0]

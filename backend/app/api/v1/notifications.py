@@ -1,19 +1,21 @@
 """Notifications, Reminder Processor, Retry & Staff Escalation Queue Endpoints."""
 
+import os
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Header, Query
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import require_permission
 from app.core.errors import AppException, NotFoundError
 from app.db.session import get_db
-from app.models.notification import Notification
+from app.models.notification import EmailJob, Notification
 from app.schemas.auth import UserSummary
 from app.schemas.notification import NotificationResponse, ProcessRemindersResponse
+from app.services.notifications.email_job_service import EmailJobService
 from app.services.notifications.notification_service import NotificationService
 
 notifications_router = APIRouter(prefix="/notifications", tags=["Notifications & Reminders"])
@@ -108,3 +110,38 @@ async def retry_notification(
     notif.next_retry_at = None
     updated = await NotificationService.dispatch_notification(db=db, notif=notif)
     return NotificationResponse.model_validate(updated)
+
+
+@notifications_router.post("/email-jobs/process")
+async def process_email_jobs(
+    limit: int = Query(20, ge=1, le=100),
+    authorization: Optional[str] = Header(None),
+    x_cron_secret: Optional[str] = Header(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Processes due email_jobs from the durable outbox (protected by CRON_SECRET)."""
+    expected = (os.getenv("CRON_SECRET") or "").strip()
+    bearer = authorization[7:].strip() if (authorization and authorization.startswith("Bearer ")) else ""
+    provided = (x_cron_secret or bearer or "").strip()
+    if not expected or provided != expected:
+        raise AppException("UNAUTHORIZED_CRON", "Invalid or missing CRON_SECRET.", status_code=401)
+    return await EmailJobService.process_due_jobs(db=db, limit=limit)
+
+
+@notifications_router.get("/email-jobs/stats")
+async def get_email_job_stats(
+    user: UserSummary = Depends(require_permission("conversations.read")),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, int]:
+    """Returns counts of email_jobs by status for monitoring pending/failed/sent deliveries."""
+    rows = (
+        await db.execute(
+            select(EmailJob.status, func.count(EmailJob.id))
+            .where(EmailJob.organization_id == user.organization_id)
+            .group_by(EmailJob.status)
+        )
+    ).all()
+    counts = {"pending": 0, "processing": 0, "sent": 0, "failed": 0}
+    for st, cnt in rows:
+        counts[str(st)] = int(cnt)
+    return counts

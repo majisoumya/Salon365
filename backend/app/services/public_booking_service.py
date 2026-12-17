@@ -12,7 +12,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 import asyncpg
 from fastapi import status
@@ -85,6 +85,7 @@ class PublicBookingService:
     async def create_booking(
         db: AsyncSession,
         data: PublicBookingCreate,
+        background_tasks: Optional[Any] = None,
     ) -> PublicBookingResponse:
         """
         Processes self-service booking from web widget or WhatsApp webview.
@@ -183,31 +184,54 @@ class PublicBookingService:
                 )
                 db.add(pref)
 
-        # 4. Service Lines, Staff Assignment & Price Recalculation
+        # 4. Service Lines, Staff Assignment & Price Recalculation (batched BranchService lookup)
         subtotal = Decimal("0.00")
         advance_required = Decimal("0.00")
         earliest_start: Optional[datetime] = None
         latest_end: Optional[datetime] = None
         db_services_to_insert: List[DBAppointmentService] = []
+        primary_service_name = "Salon Service"
+        primary_stylist_name = "Assigned Stylist"
+        total_duration_min = 0
 
-        for item in data.services:
-            bs_res = await db.execute(
-                select(BranchService)
-                .options(selectinload(BranchService.service))
-                .where(
-                    BranchService.branch_id == data.branch_id,
-                    BranchService.service_id == item.service_id,
-                    BranchService.is_active == True,
+        req_service_ids = list({item.service_id for item in data.services})
+        bs_map: dict = {}
+        if len(req_service_ids) == 1:
+            bs_one = (
+                await db.execute(
+                    select(BranchService)
+                    .options(selectinload(BranchService.service))
+                    .where(
+                        BranchService.branch_id == data.branch_id,
+                        BranchService.service_id == req_service_ids[0],
+                        BranchService.is_active == True,
+                    )
                 )
-            )
-            bs = bs_res.scalar_one_or_none()
+            ).scalar_one_or_none()
+            if bs_one:
+                bs_map[bs_one.service_id] = bs_one
+        elif req_service_ids:
+            bs_rows = (
+                await db.execute(
+                    select(BranchService)
+                    .options(selectinload(BranchService.service))
+                    .where(
+                        BranchService.branch_id == data.branch_id,
+                        BranchService.service_id.in_(req_service_ids),
+                        BranchService.is_active == True,
+                    )
+                )
+            ).scalars().all()
+            bs_map = {row.service_id: row for row in bs_rows}
+
+        for idx, item in enumerate(data.services):
+            bs = bs_map.get(item.service_id)
             if not bs or not bs.service.is_active:
                 raise NotFoundError(f"Service with ID '{item.service_id}' is not available at this salon.")
 
             # Resolve staff
             chosen_staff_id = item.staff_id
             if not chosen_staff_id:
-                # "Any Available Stylist" selected: query eligible staff for this service
                 eligible_res = await db.execute(
                     select(Staff)
                     .join(StaffService, StaffService.staff_id == Staff.id)
@@ -225,33 +249,37 @@ class PublicBookingService:
                         f"No stylist available for service '{bs.service.name}'.",
                         status_code=status.HTTP_400_BAD_REQUEST,
                     )
-                chosen_staff_id = eligible_staff[0].id
-
-            # Verify staff bookability and assignment
-            staff_res = await db.execute(
-                select(Staff)
-                .join(StaffService, StaffService.staff_id == Staff.id)
-                .where(
-                    Staff.id == chosen_staff_id,
-                    Staff.branch_id == data.branch_id,
-                    Staff.is_active == True,
-                    Staff.is_bookable == True,
-                    StaffService.branch_service_id == bs.id,
+                staff_member = eligible_staff[0]
+                chosen_staff_id = staff_member.id
+            else:
+                staff_res = await db.execute(
+                    select(Staff)
+                    .join(StaffService, StaffService.staff_id == Staff.id)
+                    .where(
+                        Staff.id == chosen_staff_id,
+                        Staff.branch_id == data.branch_id,
+                        Staff.is_active == True,
+                        Staff.is_bookable == True,
+                        StaffService.branch_service_id == bs.id,
+                    )
                 )
-            )
-            staff_member = staff_res.scalar_one_or_none()
-            if not staff_member:
-                raise AppException(
-                    "STAFF_UNAVAILABLE",
-                    f"Selected stylist is not available for service '{bs.service.name}'.",
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                )
+                staff_member = staff_res.scalar_one_or_none()
+                if not staff_member:
+                    raise AppException(
+                        "STAFF_UNAVAILABLE",
+                        f"Selected stylist is not available for service '{bs.service.name}'.",
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
 
             duration_min = bs.duration_min or bs.service.default_duration_min
             line_price = bs.base_price or getattr(bs.service, "default_price", Decimal("0.00"))
             buffer_before = bs.buffer_before_min or 0
             buffer_after = bs.buffer_after_min or 0
             ends_at = item.starts_at + timedelta(minutes=duration_min)
+            total_duration_min += int(duration_min or 30)
+            if idx == 0:
+                primary_service_name = bs.service.name
+                primary_stylist_name = staff_member.display_name
 
             subtotal += line_price
 
@@ -449,22 +477,18 @@ class PublicBookingService:
             raise AppException("BOOKING_FAILED", "Failed to confirm online appointment.", details={"error": str(exc)})
 
         appt_id = appointment.id
+        short_ref = f"S360-{branch.code}-{str(appt_id)[:8].upper()}"
+        local_start = appointment.start_at.astimezone(tz)
 
-        # 7. Reload and Build Public Response BEFORE create_advance_payment_link commits
-        # (so commit inside create_advance_payment_link never expires loaded_app in AsyncSession).
-        app_res = await db.execute(
-            select(Appointment)
-            .options(
-                selectinload(Appointment.customer),
-                selectinload(Appointment.branch),
-                selectinload(Appointment.services).selectinload(DBAppointmentService.service),
-                selectinload(Appointment.services).selectinload(DBAppointmentService.staff),
-            )
-            .where(Appointment.id == appt_id)
+        # 7. Build Public Response directly from already-loaded entities (avoids redundant 4-table reload)
+        response = PublicBookingService._build_response(
+            appointment,
+            tz,
+            branch_override=branch,
+            service_name_override=primary_service_name,
+            stylist_name_override=primary_stylist_name,
+            duration_override=total_duration_min,
         )
-        loaded_app = app_res.scalar_one()
-
-        response = PublicBookingService._build_response(loaded_app, tz)
 
         if initial_status == "pending_payment":
             try:
@@ -478,10 +502,50 @@ class PublicBookingService:
                 logger.warning(f"Could not automatically generate advance link: {pe}")
 
         if initial_status in ("confirmed", "pending_payment") and isinstance(db, AsyncSession):
-            import asyncio
             import os
+            from app.services.notifications.email_job_service import EmailJobService
 
-            async def _dispatch_notifications_bg(org_id: uuid.UUID, target_appt_id: uuid.UUID):
+            email_job_id: Optional[uuid.UUID] = None
+            if customer.email:
+                try:
+                    addr_parts = [p for p in [branch.address, branch.city] if p]
+                    email_job_id = await EmailJobService.enqueue_booking_confirmation(
+                        db=db,
+                        organization_id=organization_id,
+                        branch_id=branch.id,
+                        appointment_id=appt_id,
+                        customer_id=customer.id,
+                        recipient_email=customer.email,
+                        appointment_version=appointment.version or 1,
+                        payload={
+                            "customer_name": customer.full_name or "Valued Guest",
+                            "service_name": primary_service_name,
+                            "stylist_name": primary_stylist_name,
+                            "branch_name": branch.name,
+                            "branch_address": ", ".join(addr_parts) if addr_parts else branch.name,
+                            "branch_phone": branch.phone or "",
+                            "appointment_time": local_start.strftime("%d %b %Y, %I:%M %p"),
+                            "duration_min": total_duration_min or 30,
+                            "booking_ref": short_ref,
+                            "status_label": (
+                                "Pending Advance Deposit"
+                                if initial_status == "pending_payment"
+                                else "Booking Confirmed"
+                            ),
+                            "subtotal": str(appointment.subtotal or Decimal("0.00")),
+                            "discount_total": str(appointment.discount_total or Decimal("0.00")),
+                            "wallet_applied": str(appointment.wallet_applied or Decimal("0.00")),
+                            "grand_total": str(appointment.grand_total or appointment.subtotal or Decimal("0.00")),
+                            "balance_due": str(appointment.balance_due or Decimal("0.00")),
+                            "start_at_iso": appointment.start_at.isoformat(),
+                            "end_at_iso": appointment.end_at.isoformat(),
+                        },
+                    )
+                    await db.commit()
+                except Exception as ej_exc:
+                    logger.warning("Failed to enqueue email job for %s: %s", appt_id, ej_exc)
+
+            async def _dispatch_whatsapp_bg(org_id: uuid.UUID, target_appt_id: uuid.UUID):
                 try:
                     from app.db.session import get_sessionmaker
                     from app.services.notifications.notification_service import NotificationService
@@ -489,31 +553,54 @@ class PublicBookingService:
                     sm = get_sessionmaker()
                     async with sm() as bg_db:
                         await NotificationService.on_booking_confirmed(
-                            db=bg_db, organization_id=org_id, appointment_id=target_appt_id
+                            db=bg_db,
+                            organization_id=org_id,
+                            appointment_id=target_appt_id,
+                            skip_email=True,
                         )
                         await bg_db.commit()
                 except Exception as ne:
-                    logger.warning(f"Could not dispatch online booking confirmation: {ne}")
+                    logger.warning(f"Could not dispatch online booking WhatsApp confirmation: {ne}")
 
             if "PYTEST_CURRENT_TEST" in os.environ:
-                await _dispatch_notifications_bg(organization_id, appt_id)
-            elif os.getenv("VERCEL"):
-                try:
-                    await asyncio.wait_for(_dispatch_notifications_bg(organization_id, appt_id), timeout=18.0)
-                except Exception as exc:
-                    logger.warning("Notification dispatch timed out/failed on Vercel for %s: %s", appt_id, exc)
+                if email_job_id is not None:
+                    await EmailJobService.process_due_jobs(db=db, limit=1, job_id=email_job_id)
+                await _dispatch_whatsapp_bg(organization_id, appt_id)
+            elif background_tasks is not None:
+                if email_job_id is not None:
+                    background_tasks.add_task(EmailJobService.process_job_in_background, email_job_id)
+                background_tasks.add_task(_dispatch_whatsapp_bg, organization_id, appt_id)
             else:
-                asyncio.create_task(_dispatch_notifications_bg(organization_id, appt_id))
+                import asyncio
+
+                if email_job_id is not None:
+                    asyncio.create_task(EmailJobService.process_job_in_background(email_job_id))
+                asyncio.create_task(_dispatch_whatsapp_bg(organization_id, appt_id))
 
         return response
 
     @staticmethod
-    def _build_response(a: Appointment, tz: ZoneInfo, payment_url: Optional[str] = None) -> PublicBookingResponse:
-        short_ref = f"S360-{a.branch.code}-{str(a.id)[:8].upper()}"
-        primary_service = a.services[0] if a.services else None
-        service_name = primary_service.service.name if (primary_service and primary_service.service) else "Salon Service"
-        stylist_name = primary_service.staff.display_name if (primary_service and primary_service.staff) else "Assigned Stylist"
-        duration_min = sum(s.duration_min for s in a.services)
+    def _build_response(
+        a: Appointment,
+        tz: ZoneInfo,
+        payment_url: Optional[str] = None,
+        *,
+        branch_override: Optional[Branch] = None,
+        service_name_override: Optional[str] = None,
+        stylist_name_override: Optional[str] = None,
+        duration_override: Optional[int] = None,
+    ) -> PublicBookingResponse:
+        br = branch_override or a.branch
+        short_ref = f"S360-{br.code}-{str(a.id)[:8].upper()}"
+        if service_name_override and stylist_name_override and duration_override is not None:
+            service_name = service_name_override
+            stylist_name = stylist_name_override
+            duration_min = duration_override
+        else:
+            primary_service = a.services[0] if a.services else None
+            service_name = primary_service.service.name if (primary_service and primary_service.service) else "Salon Service"
+            stylist_name = primary_service.staff.display_name if (primary_service and primary_service.staff) else "Assigned Stylist"
+            duration_min = sum(s.duration_min for s in a.services)
 
         local_s = a.start_at.astimezone(tz)
         local_e = a.end_at.astimezone(tz)
@@ -530,13 +617,13 @@ class PublicBookingService:
                 f"No advance payment required. Please pay the total amount of ₹{a.grand_total} at the salon counter."
             )
 
-        addr_parts = [p for p in [getattr(a.branch, "address", None), getattr(a.branch, "city", None)] if p]
-        branch_addr_str = ", ".join(addr_parts) if addr_parts else (getattr(a.branch, "name", "Salon"))
+        addr_parts = [p for p in [getattr(br, "address", None), getattr(br, "city", None)] if p]
+        branch_addr_str = ", ".join(addr_parts) if addr_parts else (getattr(br, "name", "Salon"))
 
         ics_content = generate_ics(
-            summary=f"{service_name} at {a.branch.name}",
+            summary=f"{service_name} at {br.name}",
             description=f"Stylist: {stylist_name}\nService: {service_name}\nStatus: {status_label}\n{deposit_policy_note}",
-            location=f"{a.branch.name}, {branch_addr_str}",
+            location=f"{br.name}, {branch_addr_str}",
             start_dt=a.start_at,
             end_dt=a.end_at,
             uid=str(a.id),
@@ -547,9 +634,9 @@ class PublicBookingService:
             appointment_id=a.id,
             status=a.status,
             status_label=status_label,
-            branch_name=a.branch.name,
+            branch_name=br.name,
             branch_address=branch_addr_str,
-            branch_phone=getattr(a.branch, "phone", None),
+            branch_phone=getattr(br, "phone", None),
             stylist_name=stylist_name,
             service_name=service_name,
             duration_min=duration_min,

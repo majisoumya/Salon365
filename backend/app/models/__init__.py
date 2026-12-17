@@ -19,7 +19,7 @@ from app.models.payment import (
 )
 from app.models.wallet import CancellationRecord, Wallet, WalletTransaction
 from app.models.whatsapp import WhatsAppConversation, WhatsAppMessage
-from app.models.notification import Notification
+from app.models.notification import EmailJob, Notification
 from app.models.marketing import Campaign, CampaignRecipient, CustomerSegment, RetentionRule
 from app.models.loyalty import (
     CustomerMembership,

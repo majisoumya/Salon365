@@ -7,7 +7,7 @@ Provides:
 """
 
 import uuid
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -24,6 +24,7 @@ router = APIRouter(prefix="/public/bookings", tags=["Public Customer Booking"])
 @router.post("", response_model=PublicBookingResponse, status_code=status.HTTP_201_CREATED)
 async def create_public_booking(
     data: PublicBookingCreate,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -33,7 +34,9 @@ async def create_public_booking(
     - Enforces GiST exclusion constraint (raises HTTP 409 if slot is taken)
     - Returns booking reference, status, and calendar integration
     """
-    return await PublicBookingService.create_booking(db=db, data=data)
+    return await PublicBookingService.create_booking(
+        db=db, data=data, background_tasks=background_tasks
+    )
 
 
 @router.get("/{appointment_id}/calendar.ics")

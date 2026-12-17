@@ -248,6 +248,7 @@ export default function CustomerBookingPage() {
 
   // Submission & Confirmation State
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const bookingIdemKeyRef = useRef<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(null);
@@ -964,9 +965,17 @@ export default function CustomerBookingPage() {
     setConflictError(null);
     setSubmitError(null);
 
+    if (!bookingIdemKeyRef.current) {
+      bookingIdemKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `web-${crypto.randomUUID()}`
+          : `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
     try {
       const payload = {
         branch_id: selectedBranchId,
+        idempotency_key: bookingIdemKeyRef.current,
         full_name: clientForm.fullName.trim(),
         phone: clientForm.phone.trim(),
         email: clientForm.email.trim() || null,
@@ -998,6 +1007,7 @@ export default function CustomerBookingPage() {
 
       if (res.ok) {
         const conf: BookingConfirmation = await res.json();
+        bookingIdemKeyRef.current = null;
         setConfirmation(conf);
         if (typeof window !== "undefined") {
           sessionStorage.removeItem("salon360_active_hold_id");
@@ -1014,6 +1024,7 @@ export default function CustomerBookingPage() {
           window.location.href = conf.payment_url;
         }
       } else if (res.status === 409) {
+        bookingIdemKeyRef.current = null;
         // GiST Exclusion Conflict (Stale Slot)
         if (typeof window !== "undefined") {
           sessionStorage.removeItem("salon360_active_hold_id");
@@ -2150,7 +2161,13 @@ export default function CustomerBookingPage() {
                 disabled={isSubmitting}
                 className="w-full sm:w-auto gap-1.5 text-xs font-bold py-2.5 sm:py-1.5"
               >
-                Confirm Appointment <CheckCircle2 className="w-4 h-4" />
+                {isSubmitting ? (
+                  "Confirming Booking..."
+                ) : (
+                  <>
+                    Confirm Appointment <CheckCircle2 className="w-4 h-4" />
+                  </>
+                )}
               </Button>
             </div>
           </div>

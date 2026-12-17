@@ -564,3 +564,88 @@ def test_notifications_api_and_rbac():
     mock_db.execute.return_value = _list_res([])
     r_proc = client.post("/api/v1/notifications/reminders/process")
     assert r_proc.status_code == 200 and r_proc.json()["checked"] == 0
+
+
+@pytest.mark.asyncio
+async def test_email_job_service_processes_and_retries_with_backoff():
+    from app.models.notification import EmailJob
+    from app.services.notifications.email_job_service import EmailJobService
+
+    now_utc = datetime.now(timezone.utc)
+    job = EmailJob(
+        id=uuid.uuid4(),
+        organization_id=uuid.uuid4(),
+        branch_id=uuid.uuid4(),
+        appointment_id=uuid.uuid4(),
+        customer_id=uuid.uuid4(),
+        recipient_email="guest@example.com",
+        template_type="booking_confirmation",
+        payload={
+            "customer_name": "Ananya",
+            "service_name": "Signature Cut",
+            "stylist_name": "Amit",
+            "branch_name": "Kolkata Flagship",
+            "branch_address": "Salt Lake",
+            "branch_phone": "+919800000000",
+            "appointment_time": "18 Dec 2026, 02:00 PM",
+            "duration_min": 45,
+            "booking_ref": "S360-KOL01-12345678",
+            "status_label": "Booking Confirmed",
+            "subtotal": "1300.00",
+            "discount_total": "0.00",
+            "wallet_applied": "0.00",
+            "grand_total": "1300.00",
+            "balance_due": "1300.00",
+            "start_at_iso": now_utc.isoformat(),
+            "end_at_iso": (now_utc + timedelta(minutes=45)).isoformat(),
+        },
+        status="pending",
+        attempt_count=0,
+        max_attempts=3,
+        idempotency_key=f"email:booking_confirmation:{uuid.uuid4()}:v1",
+    )
+
+    # 1. Transient SMTP failure requeues with exponential backoff
+    db_fail = _make_mock_db()
+    db_fail.execute.return_value = _list_res([job])
+    with patch(
+        "app.services.notifications.notification_service.NotificationService._send_smtp_booking_email_sync",
+        side_effect=RuntimeError("SMTP timeout"),
+    ):
+        res_fail = await EmailJobService.process_due_jobs(db_fail, limit=5, as_of=now_utc)
+        assert res_fail["requeued"] == 1
+        assert job.status == "pending"
+        assert job.attempt_count == 1
+        assert job.next_retry_at is not None and job.next_retry_at > now_utc
+
+    # 2. Successful SMTP marks job sent
+    db_ok = _make_mock_db()
+    db_ok.execute.return_value = _list_res([job])
+    with patch(
+        "app.services.notifications.notification_service.NotificationService._send_smtp_booking_email_sync",
+        return_value=True,
+    ):
+        res_ok = await EmailJobService.process_due_jobs(db_ok, limit=5, as_of=now_utc + timedelta(minutes=5))
+        assert res_ok["sent"] == 1
+        assert job.status == "sent"
+        assert job.sent_at is not None
+        assert job.last_error is None
+
+
+def test_email_jobs_cron_endpoint_requires_secret(monkeypatch):
+    app = create_app()
+    mock_db = _make_mock_db()
+    mock_db.execute.return_value = _list_res([])
+    app.dependency_overrides[get_db] = lambda: mock_db
+    monkeypatch.setenv("CRON_SECRET", "super-secret-cron-token")
+
+    client = TestClient(app)
+    r_unauth = client.post("/api/v1/notifications/email-jobs/process")
+    assert r_unauth.status_code == 401
+
+    r_auth = client.post(
+        "/api/v1/notifications/email-jobs/process",
+        headers={"Authorization": "Bearer super-secret-cron-token"},
+    )
+    assert r_auth.status_code == 200
+    assert r_auth.json() == {"claimed": 0, "sent": 0, "requeued": 0, "failed": 0}

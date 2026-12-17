@@ -582,7 +582,7 @@ async def test_public_booking_releases_checkout_hold_id(org_id, branch_id, servi
 
     res = await PublicBookingService.create_booking(db=mock_db, data=payload)
     assert res.status == "confirmed"
-    release_stmt = mock_db.execute.call_args_list[-2].args[0]
-    compiled_sql = str(release_stmt)
-    assert "UPDATE appointment_services" in compiled_sql
-    assert "appointment_services.id =" in compiled_sql
+    executed_sqls = [str(call.args[0]) for call in mock_db.execute.call_args_list]
+    release_sqls = [s for s in executed_sqls if "UPDATE appointment_services" in s]
+    assert len(release_sqls) == 1
+    assert "appointment_services.id =" in release_sqls[0]

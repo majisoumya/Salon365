@@ -765,6 +765,7 @@ class NotificationService:
         appointment_id: uuid.UUID,
         provider: Optional[WhatsAppProvider] = None,
         as_of: Optional[datetime] = None,
+        skip_email: bool = False,
     ) -> Optional[Notification]:
         """
         Dispatches booking confirmation template AND schedules timezone-aware reminders
@@ -844,32 +845,33 @@ class NotificationService:
         )
         sent_notif = await NotificationService.dispatch_notification(db, notif, provider=provider, as_of=as_of)
 
-        await NotificationService.send_booking_confirmation_email(
-            db=db,
-            organization_id=organization_id,
-            branch_id=appt.branch_id,
-            customer_id=appt.customer_id,
-            appointment_id=appt.id,
-            recipient_email=email,
-            customer_name=c_name,
-            service_name=s_name,
-            stylist_name=stylist_name,
-            branch_name=b_name,
-            branch_address=b_address,
-            branch_phone=b_phone,
-            appointment_time=local_time_label,
-            duration_min=duration_min,
-            booking_ref=booking_ref,
-            status_label=status_label,
-            subtotal=str(appt.subtotal or Decimal("0.00")),
-            discount_total=str(appt.discount_total or Decimal("0.00")),
-            wallet_applied=str(appt.wallet_applied or Decimal("0.00")),
-            grand_total=str(appt.grand_total or appt.subtotal or Decimal("0.00")),
-            balance_due=str(appt.balance_due or Decimal("0.00")),
-            start_at=appt.start_at,
-            end_at=appt.end_at,
-            appointment_version=appt.version or 1,
-        )
+        if not skip_email:
+            await NotificationService.send_booking_confirmation_email(
+                db=db,
+                organization_id=organization_id,
+                branch_id=appt.branch_id,
+                customer_id=appt.customer_id,
+                appointment_id=appt.id,
+                recipient_email=email,
+                customer_name=c_name,
+                service_name=s_name,
+                stylist_name=stylist_name,
+                branch_name=b_name,
+                branch_address=b_address,
+                branch_phone=b_phone,
+                appointment_time=local_time_label,
+                duration_min=duration_min,
+                booking_ref=booking_ref,
+                status_label=status_label,
+                subtotal=str(appt.subtotal or Decimal("0.00")),
+                discount_total=str(appt.discount_total or Decimal("0.00")),
+                wallet_applied=str(appt.wallet_applied or Decimal("0.00")),
+                grand_total=str(appt.grand_total or appt.subtotal or Decimal("0.00")),
+                balance_due=str(appt.balance_due or Decimal("0.00")),
+                start_at=appt.start_at,
+                end_at=appt.end_at,
+                appointment_version=appt.version or 1,
+            )
 
         if appt.status == "confirmed":
             await NotificationService.schedule_appointment_reminders(

@@ -36,6 +36,7 @@ from app.models.catalog import BranchService, Service, ServiceCategory
 from app.models.customer import Customer
 from app.models.inventory import InventoryAlert, InventoryProduct
 from app.models.marketing import CustomerSegment
+from app.models.payment import Payment
 from app.models.pricing import PricingRule
 from app.models.staff import Staff
 from app.models.tenancy import Branch, Organization
@@ -148,6 +149,43 @@ class PrepareCampaignOfferInput(_StrictInput):
 class ConfirmCampaignOfferInput(_StrictInput):
     confirmation_id: uuid.UUID
     submit_for_approval: bool = True
+
+
+class GetBranchPerformanceInput(_StrictInput):
+    from_date: Optional[dt_date] = None
+    to_date: Optional[dt_date] = None
+
+
+class GetServiceAnalyticsInput(_StrictInput):
+    from_date: Optional[dt_date] = None
+    to_date: Optional[dt_date] = None
+    branch_id: Optional[uuid.UUID] = None
+
+
+class GetStaffPerformanceInput(_StrictInput):
+    from_date: Optional[dt_date] = None
+    to_date: Optional[dt_date] = None
+    branch_id: Optional[uuid.UUID] = None
+
+
+class GetAppointmentAnalyticsInput(_StrictInput):
+    from_date: Optional[dt_date] = None
+    to_date: Optional[dt_date] = None
+    branch_id: Optional[uuid.UUID] = None
+
+
+class GetPaymentAnalyticsInput(_StrictInput):
+    from_date: Optional[dt_date] = None
+    to_date: Optional[dt_date] = None
+    branch_id: Optional[uuid.UUID] = None
+
+
+class CompareBusinessPeriodsInput(_StrictInput):
+    current_from: dt_date
+    current_to: dt_date
+    previous_from: dt_date
+    previous_to: dt_date
+    branch_id: Optional[uuid.UUID] = None
 
 
 # ============================================================================
@@ -999,6 +1037,319 @@ async def _tool_confirm_campaign_offer(
     return {"ok": True, **snap}
 
 
+async def _tool_get_branch_performance(
+    db: AsyncSession, scope: OwnerToolScope, args: GetBranchPerformanceInput
+) -> Dict[str, Any]:
+    stmt = select(Branch).where(
+        Branch.organization_id == scope.organization_id,
+        Branch.deleted_at.is_(None),
+        Branch.is_active.is_(True),
+    )
+    if not scope.is_org_wide:
+        if not scope.allowed_branch_ids:
+            return {"ok": True, "branches": [], "top_branch": None}
+        stmt = stmt.where(Branch.id.in_(scope.allowed_branch_ids))
+    elif scope.branch_id is not None:
+        stmt = stmt.where(Branch.id == scope.branch_id)
+
+    branches = list((await db.execute(stmt.order_by(Branch.name))).scalars().all())
+    rows: List[Dict[str, Any]] = []
+    boundary_meta: Optional[Dict[str, Any]] = None
+    for br in branches:
+        ov = await ReportingService.get_overview_report(
+            db=db,
+            user=scope.user,
+            from_date=args.from_date,
+            to_date=args.to_date,
+            branch_id=br.id,
+        )
+        if boundary_meta is None:
+            boundary_meta = ov.boundary.model_dump(mode="json")
+        rows.append(
+            {
+                "branch_id": str(br.id),
+                "branch_name": br.name,
+                "branch_code": br.code,
+                "recognized_revenue": str(ov.revenue.recognized_revenue),
+                "active_booked_revenue": str(ov.revenue.active_booked_revenue),
+                "net_cash_collections": str(ov.revenue.net_cash_collections),
+                "average_completed_ticket": str(ov.revenue.average_completed_ticket),
+                "completed_appointments": ov.appointments.completed_count,
+                "cancelled_appointments": ov.appointments.cancelled_count,
+                "total_appointments": ov.appointments.total_valid_bookings,
+                "completion_rate_pct": ov.appointments.completion_rate_pct,
+                "cancellation_rate_pct": ov.appointments.cancellation_rate_pct,
+            }
+        )
+    rows.sort(key=lambda r: Decimal(r["recognized_revenue"]), reverse=True)
+    return {
+        "ok": True,
+        "boundary": boundary_meta,
+        "branches": rows,
+        "top_branch": rows[0] if rows else None,
+    }
+
+
+async def _tool_get_service_analytics(
+    db: AsyncSession, scope: OwnerToolScope, args: GetServiceAnalyticsInput
+) -> Dict[str, Any]:
+    eff_branch = args.branch_id if args.branch_id is not None else scope.branch_id
+    svc_report = await ReportingService.get_service_analytics(
+        db=db,
+        user=scope.user,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        branch_id=eff_branch,
+    )
+    items = [s.model_dump(mode="json") for s in svc_report.services]
+    by_rev = sorted(items, key=lambda x: Decimal(str(x.get("recognized_revenue") or "0")), reverse=True)
+    by_booked = sorted(items, key=lambda x: int(x.get("bookings_count") or 0), reverse=True)
+    least_booked = sorted(items, key=lambda x: int(x.get("bookings_count") or 0))
+    return {
+        "ok": True,
+        "boundary": svc_report.boundary.model_dump(mode="json"),
+        "total_services_tracked": len(items),
+        "top_services_by_revenue": by_rev[:10],
+        "most_booked_services": by_booked[:10],
+        "least_booked_services": least_booked[:5],
+    }
+
+
+async def _tool_get_staff_performance(
+    db: AsyncSession, scope: OwnerToolScope, args: GetStaffPerformanceInput
+) -> Dict[str, Any]:
+    eff_branch = args.branch_id if args.branch_id is not None else scope.branch_id
+    if not (
+        scope.user.is_owner
+        or scope.user.has_permission("reports.staff", branch_id=eff_branch)
+        or scope.user.has_permission("reports.finance", branch_id=eff_branch)
+    ):
+        return {
+            "ok": False,
+            "code": "PERMISSION_DENIED",
+            "message_for_ai": "Staff performance requires 'reports.staff' or 'reports.finance' permission.",
+        }
+    ov = await ReportingService.get_overview_report(
+        db=db,
+        user=scope.user,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        branch_id=eff_branch,
+    )
+    perf = await CommissionService.get_staff_performance(
+        db=db,
+        user=scope.user,
+        from_date=ov.boundary.from_date,
+        to_date=ov.boundary.to_date,
+        branch_id=eff_branch,
+    )
+    staff_rows = sorted(
+        [
+            {
+                "staff_id": str(p.staff_id),
+                "staff_name": p.staff_name,
+                "completed_appointments": p.completed_appointments,
+                "revenue_attributed": str(p.revenue_attributed),
+                "utilisation_pct": p.utilisation_pct,
+                "repeat_rate_pct": p.repeat_rate_pct,
+                "net_commission": str(p.net_commission),
+            }
+            for p in perf
+        ],
+        key=lambda x: Decimal(str(x.get("revenue_attributed") or "0")),
+        reverse=True,
+    )
+    return {
+        "ok": True,
+        "boundary": ov.boundary.model_dump(mode="json"),
+        "staff_count": len(staff_rows),
+        "staff_performance": staff_rows[:15],
+        "top_stylist": staff_rows[0] if staff_rows else None,
+    }
+
+
+async def _tool_get_appointment_analytics(
+    db: AsyncSession, scope: OwnerToolScope, args: GetAppointmentAnalyticsInput
+) -> Dict[str, Any]:
+    eff_branch = args.branch_id if args.branch_id is not None else scope.branch_id
+    ov = await ReportingService.get_overview_report(
+        db=db,
+        user=scope.user,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        branch_id=eff_branch,
+    )
+    _, tz = _safe_zoneinfo(ov.boundary.timezone)
+    _, start_utc, end_utc = _local_dates_to_utc_bounds(
+        ov.boundary.from_date, ov.boundary.to_date, ov.boundary.timezone
+    )
+    conds = [
+        Appointment.organization_id == scope.organization_id,
+        Appointment.start_at >= start_utc,
+        Appointment.start_at < end_utc,
+    ]
+    if eff_branch is not None:
+        conds.append(Appointment.branch_id == eff_branch)
+    elif not scope.is_org_wide:
+        if not scope.allowed_branch_ids:
+            return {"ok": True, "boundary": ov.boundary.model_dump(mode="json"), "total": 0}
+        conds.append(Appointment.branch_id.in_(scope.allowed_branch_ids))
+
+    rows = (
+        await db.execute(select(Appointment.status, Appointment.start_at).where(*conds))
+    ).all()
+    status_counts: Dict[str, int] = {}
+    hour_counts: Dict[int, int] = {}
+    day_counts: Dict[str, int] = {}
+    for st, starts_at in rows:
+        status_counts[st] = status_counts.get(st, 0) + 1
+        if starts_at is not None:
+            local_dt = starts_at.astimezone(tz)
+            hour_counts[local_dt.hour] = hour_counts.get(local_dt.hour, 0) + 1
+            day_name = local_dt.strftime("%A")
+            day_counts[day_name] = day_counts.get(day_name, 0) + 1
+
+    peak_hours = [
+        {"hour_24": h, "label": f"{h:02d}:00", "appointments": cnt}
+        for h, cnt in sorted(hour_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    ]
+    popular_days = [
+        {"day": d, "appointments": cnt}
+        for d, cnt in sorted(day_counts.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+    return {
+        "ok": True,
+        "boundary": ov.boundary.model_dump(mode="json"),
+        "summary": ov.appointments.model_dump(mode="json"),
+        "status_breakdown": status_counts,
+        "peak_booking_hours": peak_hours,
+        "popular_booking_days": popular_days,
+        "daily_trend": [d.model_dump(mode="json") for d in ov.daily_trend[-14:]],
+    }
+
+
+async def _tool_get_payment_analytics(
+    db: AsyncSession, scope: OwnerToolScope, args: GetPaymentAnalyticsInput
+) -> Dict[str, Any]:
+    eff_branch = args.branch_id if args.branch_id is not None else scope.branch_id
+    if not (scope.user.is_owner or scope.user.has_permission("reports.finance", branch_id=eff_branch)):
+        return {
+            "ok": False,
+            "code": "PERMISSION_DENIED",
+            "message_for_ai": "Payment analytics require 'reports.finance' permission.",
+        }
+    fin = await ReportingService.get_finance_report(
+        db=db,
+        user=scope.user,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        branch_id=eff_branch,
+    )
+    _, start_utc, end_utc = _local_dates_to_utc_bounds(
+        fin.boundary.from_date, fin.boundary.to_date, fin.boundary.timezone
+    )
+    conds = [
+        Payment.organization_id == scope.organization_id,
+        Payment.created_at >= start_utc,
+        Payment.created_at < end_utc,
+    ]
+    if eff_branch is not None:
+        conds.append(Payment.branch_id == eff_branch)
+    elif not scope.is_org_wide and scope.allowed_branch_ids:
+        conds.append(Payment.branch_id.in_(scope.allowed_branch_ids))
+
+    pay_rows = (
+        await db.execute(
+            select(
+                Payment.status,
+                func.count(Payment.id),
+                func.coalesce(func.sum(Payment.amount), 0),
+                func.coalesce(func.sum(Payment.refunded_amount), 0),
+            )
+            .where(*conds)
+            .group_by(Payment.status)
+        )
+    ).all()
+
+    by_status = {
+        st: {
+            "count": int(cnt),
+            "amount": str(Decimal(str(amt)).quantize(Decimal("0.01"))),
+            "refunded_amount": str(Decimal(str(ref_amt)).quantize(Decimal("0.01"))),
+        }
+        for st, cnt, amt, ref_amt in pay_rows
+    }
+    paid_info = by_status.get("paid", {"count": 0, "amount": "0.00"})
+    paid_count = paid_info["count"]
+    avg_txn = (
+        (Decimal(paid_info["amount"]) / Decimal(paid_count)).quantize(Decimal("0.01"))
+        if paid_count > 0
+        else Decimal("0.00")
+    )
+    return {
+        "ok": True,
+        "boundary": fin.boundary.model_dump(mode="json"),
+        "revenue_summary": fin.revenue.model_dump(mode="json"),
+        "by_tender": [t.model_dump(mode="json") for t in fin.by_tender],
+        "by_purpose": [p.model_dump(mode="json") for p in fin.by_purpose],
+        "by_status": by_status,
+        "average_transaction_value": str(avg_txn),
+        "deposits": fin.deposits.model_dump(mode="json"),
+        "unpaid_completed_count": len(fin.unpaid_completed_appointments),
+    }
+
+
+async def _tool_compare_business_periods(
+    db: AsyncSession, scope: OwnerToolScope, args: CompareBusinessPeriodsInput
+) -> Dict[str, Any]:
+    eff_branch = args.branch_id if args.branch_id is not None else scope.branch_id
+    if args.current_to < args.current_from or args.previous_to < args.previous_from:
+        return {"ok": False, "code": "INVALID_RANGE", "message_for_ai": "End date must be on or after start date."}
+
+    curr = await ReportingService.get_overview_report(
+        db=db,
+        user=scope.user,
+        from_date=args.current_from,
+        to_date=args.current_to,
+        branch_id=eff_branch,
+    )
+    prev = await ReportingService.get_overview_report(
+        db=db,
+        user=scope.user,
+        from_date=args.previous_from,
+        to_date=args.previous_to,
+        branch_id=eff_branch,
+    )
+
+    def _pct_change(c: Decimal, p: Decimal) -> Optional[float]:
+        if p == 0:
+            return None
+        return float(((c - p) / p * Decimal("100")).quantize(Decimal("0.1")))
+
+    rev_curr = curr.revenue.recognized_revenue
+    rev_prev = prev.revenue.recognized_revenue
+    col_curr = curr.revenue.net_cash_collections
+    col_prev = prev.revenue.net_cash_collections
+    return {
+        "ok": True,
+        "current_period": {"from": str(args.current_from), "to": str(args.current_to)},
+        "previous_period": {"from": str(args.previous_from), "to": str(args.previous_to)},
+        "current_revenue": str(rev_curr),
+        "previous_revenue": str(rev_prev),
+        "revenue_delta": str((rev_curr - rev_prev).quantize(Decimal("0.01"))),
+        "revenue_growth_pct": _pct_change(rev_curr, rev_prev),
+        "current_net_collections": str(col_curr),
+        "previous_net_collections": str(col_prev),
+        "current_completed_appointments": curr.appointments.completed_count,
+        "previous_completed_appointments": prev.appointments.completed_count,
+        "completed_appointments_delta": curr.appointments.completed_count - prev.appointments.completed_count,
+        "current_cancelled_appointments": curr.appointments.cancelled_count,
+        "previous_cancelled_appointments": prev.appointments.cancelled_count,
+        "current_average_ticket": str(curr.revenue.average_completed_ticket),
+        "previous_average_ticket": str(prev.revenue.average_completed_ticket),
+    }
+
+
 # ============================================================================
 # TOOL REGISTRY & EXECUTOR
 # ============================================================================
@@ -1147,7 +1498,116 @@ OWNER_TOOL_REGISTRY: Dict[str, Tuple[type[BaseModel], ToolFn, Dict[str, Any]]] =
             },
         },
     ),
+    "get_branch_performance": (
+        GetBranchPerformanceInput,
+        _tool_get_branch_performance,
+        {
+            "description": "Compare revenue, completed/cancelled appointments, and average ticket across all authorized branches.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "to_date": {"type": "string", "description": "YYYY-MM-DD"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    ),
+    "get_service_analytics": (
+        GetServiceAnalyticsInput,
+        _tool_get_service_analytics,
+        {
+            "description": "Retrieve most booked, least booked, and highest-revenue services plus cancellation counts.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "to_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "branch_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    ),
+    "get_staff_performance": (
+        GetStaffPerformanceInput,
+        _tool_get_staff_performance,
+        {
+            "description": "Retrieve ranked stylist performance, completed appointments, attributed revenue, and net commission.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "to_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "branch_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    ),
+    "get_appointment_analytics": (
+        GetAppointmentAnalyticsInput,
+        _tool_get_appointment_analytics,
+        {
+            "description": "Retrieve appointment status breakdown, completion/cancellation/no-show rates, peak booking hours, popular days, and daily trends.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "to_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "branch_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    ),
+    "get_payment_analytics": (
+        GetPaymentAnalyticsInput,
+        _tool_get_payment_analytics,
+        {
+            "description": "Retrieve payment method breakdown, paid/pending/failed/refunded counts and amounts, and average transaction value.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "to_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "branch_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+        },
+    ),
+    "compare_business_periods": (
+        CompareBusinessPeriodsInput,
+        _tool_compare_business_periods,
+        {
+            "description": "Compare revenue, net collections, completed/cancelled appointments, and average ticket between two date ranges.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "current_from": {"type": "string", "description": "YYYY-MM-DD"},
+                    "current_to": {"type": "string", "description": "YYYY-MM-DD"},
+                    "previous_from": {"type": "string", "description": "YYYY-MM-DD"},
+                    "previous_to": {"type": "string", "description": "YYYY-MM-DD"},
+                    "branch_id": {"type": "string"},
+                },
+                "required": ["current_from", "current_to", "previous_from", "previous_to"],
+                "additionalProperties": False,
+            },
+        },
+    ),
 }
+
+
+def _nullable_optional_params(params: Dict[str, Any]) -> Dict[str, Any]:
+    required = set(params.get("required") or [])
+    props = {}
+    for k, v in (params.get("properties") or {}).items():
+        spec = dict(v)
+        if k not in required and isinstance(spec.get("type"), str):
+            spec["type"] = [spec["type"], "null"]
+        props[k] = spec
+    return {**params, "properties": props}
 
 
 def get_owner_tool_schemas() -> List[Dict[str, Any]]:
@@ -1157,7 +1617,7 @@ def get_owner_tool_schemas() -> List[Dict[str, Any]]:
             "function": {
                 "name": name,
                 "description": meta["description"],
-                "parameters": meta["parameters"],
+                "parameters": _nullable_optional_params(meta["parameters"]),
             },
         }
         for name, (_, _, meta) in OWNER_TOOL_REGISTRY.items()

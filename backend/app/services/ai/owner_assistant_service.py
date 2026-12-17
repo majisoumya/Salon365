@@ -99,6 +99,24 @@ MONEY_KEYS = {
     "net_collections_prev",
     "cost_price",
     "discount_value",
+    "revenue",
+    "total_revenue",
+    "gross_revenue",
+    "net_revenue",
+    "average_ticket",
+    "average_transaction_value",
+    "revenue_delta",
+    "refunded_amount",
+    "pending_amount",
+    "failed_amount",
+    "discount_amount",
+    "lifetime_value",
+    "average_ltv",
+    "commission_earned",
+    "service_revenue",
+    "branch_revenue",
+    "current_revenue",
+    "previous_revenue",
 }
 
 
@@ -150,13 +168,24 @@ def _extract_sections(reply_text: str) -> Tuple[List[str], List[str], List[str],
     for raw_line in (reply_text or "").splitlines():
         line = raw_line.strip()
         lower = line.lower()
-        if lower.startswith("## actual") or lower.startswith("**actual"):
+        if lower.startswith("## actual") or lower.startswith("**actual") or lower.startswith("### key"):
             current = "actual"
             continue
-        if lower.startswith("## suggestion") or lower.startswith("**suggestion"):
+        if (
+            lower.startswith("## suggestion")
+            or lower.startswith("**suggestion")
+            or lower.startswith("## recommendation")
+            or lower.startswith("### recommendation")
+        ):
             current = "suggestions"
             continue
-        if lower.startswith("## data limitation") or lower.startswith("## limitation") or lower.startswith("**data limitation"):
+        if (
+            lower.startswith("## data limitation")
+            or lower.startswith("## limitation")
+            or lower.startswith("**data limitation")
+            or lower.startswith("## data note")
+            or lower.startswith("### data note")
+        ):
             current = "limitations"
             continue
         if not line:
@@ -627,11 +656,19 @@ class OwnerFakeLLMProvider(LLMProvider):
 
 def get_owner_llm_provider() -> LLMProvider:
     settings = get_settings()
-    if (settings.LLM_PROVIDER or "fake").strip().lower() == "openai" and settings.LLM_API_KEY:
+    provider = (settings.LLM_PROVIDER or "fake").strip().lower()
+    if provider in ("openai", "openai_compat", "groq") and settings.LLM_API_KEY:
+        base_url = settings.LLM_BASE_URL
+        model_name = settings.LLM_MODEL_OWNER
+        if provider == "groq":
+            if not base_url or "api.openai.com" in base_url:
+                base_url = "https://api.groq.com/openai/v1"
+            if not model_name or model_name.startswith("gpt-"):
+                model_name = "openai/gpt-oss-120b"
         return OpenAICompatibleLLMProvider(
             api_key=settings.LLM_API_KEY,
-            model_name=settings.LLM_MODEL_OWNER,
-            base_url=settings.LLM_BASE_URL,
+            model_name=model_name,
+            base_url=base_url,
             timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
         )
     return OwnerFakeLLMProvider()

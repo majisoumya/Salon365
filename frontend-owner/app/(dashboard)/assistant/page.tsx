@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { useBranch } from "@/lib/branch-context";
 import { PageHeader } from "@/components/layout/page-header";
@@ -9,21 +9,26 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorPanel } from "@/components/ui/error-panel";
+import { MarkdownRenderer } from "@/components/ai/markdown-renderer";
 import {
-  AlertTriangle,
   Bell,
   Building2,
+  Check,
   CheckCircle2,
   Clock,
-  Lightbulb,
+  Copy,
+  History,
   MessageSquare,
   Play,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Send,
-  ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Terminal,
+  Trash2,
   XCircle,
 } from "lucide-react";
 
@@ -47,9 +52,25 @@ interface ChatTurn {
   suggestions?: string[];
   data_limitations?: string[];
   tools_used?: string[];
+  llm_model?: string;
   guardrail_passed?: boolean;
   pending_action?: PendingActionSummary | null;
+  streaming?: boolean;
   ts: string;
+}
+
+interface SessionListItem {
+  id: string;
+  title: string;
+  turn_count: number;
+  branch_id?: string | null;
+  last_active_at: string;
+  messages?: Array<{
+    role: "user" | "assistant";
+    content: string;
+    tools_used?: string[];
+    ts?: string;
+  }>;
 }
 
 interface BriefingScheduleItem {
@@ -90,12 +111,14 @@ interface AIActionLogItem {
 }
 
 const QUICK_PROMPTS = [
-  "Show revenue definitions, cash collections, refunds, and receivables for the last 30 days",
-  "How are today's appointments and operational metrics looking?",
-  "Analyze customer retention, opt-ins, and inactive 60+ day clients",
-  "Check inventory status and low-stock reorder alerts",
-  "Show available booking slots for today",
-  "Prepare a 15% win-back offer campaign with code WINBACK15 for inactive clients",
+  "How is my salon business performing this month?",
+  "Compare this month's revenue and appointments with last month",
+  "Which branch is generating the highest revenue?",
+  "Who is my top-performing stylist and how many appointments did they complete?",
+  "Which services are most popular and which are underperforming?",
+  "Analyze payment methods, refunds, and pending transactions",
+  "What are my peak booking hours and most popular booking days?",
+  "What should I improve to increase bookings and retention?",
 ];
 
 export default function AIBusinessAssistantPage() {
@@ -124,11 +147,17 @@ export default function AIBusinessAssistantPage() {
   const [activeTab, setActiveTab] = useState<"chat" | "briefings" | "logs">("chat");
   const [branchScope, setBranchScope] = useState<string>("active");
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [inputText, setInputText] = useState("");
   const [sending, setSending] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<string | null>(null);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
   // Briefings state
   const [schedules, setSchedules] = useState<BriefingScheduleItem[]>([]);
@@ -203,10 +232,86 @@ export default function AIBusinessAssistantPage() {
     }
   }, [token, canUseAssistant, buildHeaders]);
 
+  const loadSessions = useCallback(async () => {
+    if (!token || !canUseAssistant) return;
+    setSessionsBusy(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/ai/assistant/sessions?limit=25`, {
+        headers: buildHeaders(),
+      });
+      if (res.ok) {
+        setSessions(await res.json());
+      }
+    } catch {
+      // Non-fatal history fetch
+    } finally {
+      setSessionsBusy(false);
+    }
+  }, [token, canUseAssistant, buildHeaders]);
+
+  const openSession = async (id: string) => {
+    if (!token || sending) return;
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/ai/assistant/sessions/${id}`, {
+        headers: buildHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error("Could not load conversation.");
+      }
+      const data: SessionListItem = await res.json();
+      setSessionId(data.id);
+      setTurns(
+        (data.messages || []).map((m) => ({
+          role: m.role,
+          content: m.content,
+          tools_used: m.tools_used || [],
+          guardrail_passed: true,
+          ts: m.ts || data.last_active_at,
+        }))
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to load conversation.");
+    }
+  };
+
+  const deleteSession = async (id: string) => {
+    if (!token) return;
+    if (!window.confirm("Delete this saved conversation?")) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/ai/assistant/sessions/${id}`, {
+        method: "DELETE",
+        headers: buildHeaders(),
+      });
+      if (res.ok) {
+        setSessions((prev) => prev.filter((s) => s.id !== id));
+        if (sessionId === id) {
+          setSessionId(null);
+          setTurns([]);
+        }
+      }
+    } catch {
+      setErrorMsg("Failed to delete conversation.");
+    }
+  };
+
   useEffect(() => {
+    if (activeTab === "chat") loadSessions();
     if (activeTab === "briefings") loadBriefingsAndSchedules();
     if (activeTab === "logs") loadLogs();
-  }, [activeTab, loadBriefingsAndSchedules, loadLogs]);
+  }, [activeTab, loadSessions, loadBriefingsAndSchedules, loadLogs]);
+
+  useEffect(() => {
+    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [turns, sending]);
+
+  const stopGeneration = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setSending(false);
+    setStreamStatus(null);
+    setTurns((prev) => prev.map((t) => (t.streaming ? { ...t, streaming: false } : t)));
+  };
 
   const sendMessage = async (msgText?: string) => {
     const clean = (msgText ?? inputText).trim();
@@ -214,47 +319,123 @@ export default function AIBusinessAssistantPage() {
 
     setErrorMsg(null);
     setSending(true);
+    setStreamStatus("Connecting to AI Business Analyst...");
     if (!msgText) setInputText("");
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setTurns((prev) => [
       ...prev,
       { role: "user", content: clean, ts: new Date().toISOString() },
+      { role: "assistant", content: "", streaming: true, ts: new Date().toISOString() },
     ]);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/ai/assistant/chat`, {
+      const res = await fetch(`${API_BASE_URL}/ai/assistant/chat/stream`, {
         method: "POST",
         headers: buildHeaders(),
+        signal: controller.signal,
         body: JSON.stringify({
           session_id: sessionId,
           branch_id: effectiveBranchId,
           message: clean,
         }),
       });
-      if (!res.ok) {
+
+      if (!res.ok || !res.body) {
         const body = await res.json().catch(() => null);
         throw new Error(body?.error?.message || body?.detail || `Assistant request failed (${res.status}).`);
       }
-      const data = await res.json();
-      setSessionId(data.session_id);
-      setTurns((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: data.reply_text,
-          actual_data_points: data.actual_data_points,
-          suggestions: data.suggestions,
-          data_limitations: data.data_limitations,
-          tools_used: data.tools_used,
-          guardrail_passed: data.guardrail_passed,
-          pending_action: data.pending_action,
-          ts: new Date().toISOString(),
-        },
-      ]);
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamedText = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const events = buffer.split("\n\n");
+        buffer = events.pop() || "";
+
+        for (const rawEvent of events) {
+          const lines = rawEvent.split("\n");
+          let eventName = "message";
+          let dataLine = "";
+          for (const line of lines) {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          const payload = JSON.parse(dataLine);
+
+          if (eventName === "status") {
+            setStreamStatus(payload.message || "Analyzing live Salon360 data...");
+          } else if (eventName === "chunk") {
+            streamedText += payload.delta || "";
+            setStreamStatus(null);
+            setTurns((prev) => {
+              const copy = [...prev];
+              const last = copy[copy.length - 1];
+              if (last && last.role === "assistant") {
+                copy[copy.length - 1] = { ...last, content: streamedText, streaming: true };
+              }
+              return copy;
+            });
+          } else if (eventName === "done") {
+            setSessionId(payload.session_id);
+            setTurns((prev) => {
+              const copy = [...prev];
+              copy[copy.length - 1] = {
+                role: "assistant",
+                content: payload.reply_text || streamedText,
+                actual_data_points: payload.actual_data_points,
+                suggestions: payload.suggestions,
+                data_limitations: payload.data_limitations,
+                tools_used: payload.tools_used,
+                llm_model: payload.llm_model,
+                guardrail_passed: payload.guardrail_passed,
+                pending_action: payload.pending_action,
+                streaming: false,
+                ts: new Date().toISOString(),
+              };
+              return copy;
+            });
+            loadSessions();
+          } else if (eventName === "error") {
+            throw new Error(payload.message || "Assistant streaming failed.");
+          }
+        }
+      }
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       setErrorMsg(err?.message || "Failed to contact AI Business Assistant.");
+      setTurns((prev) => prev.filter((t) => !(t.role === "assistant" && t.streaming && !t.content)));
     } finally {
+      abortControllerRef.current = null;
       setSending(false);
+      setStreamStatus(null);
+    }
+  };
+
+  const regenerateLast = () => {
+    if (sending) return;
+    const lastUser = [...turns].reverse().find((t) => t.role === "user");
+    if (lastUser) {
+      sendMessage(lastUser.content);
+    }
+  };
+
+  const copyTurn = async (text: string, idx: number) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx(null), 1800);
+    } catch {
+      // Clipboard unavailable
     }
   };
 
@@ -446,41 +627,14 @@ export default function AIBusinessAssistantPage() {
       {/* TAB 1: CONVERSATIONAL ASSISTANT */}
       {activeTab === "chat" && (
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-          <Card className="lg:col-span-1 h-fit">
-            <CardHeader>
-              <CardTitle className="text-sm">Quick Executive Queries</CardTitle>
-              <CardDescription className="text-xs">
-                Every response calls live backend tools; zero fabricated figures.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {QUICK_PROMPTS.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  disabled={sending}
-                  onClick={() => sendMessage(q)}
-                  className="w-full text-left p-2.5 rounded-xl border border-border bg-muted/30 hover:bg-muted text-xs leading-relaxed transition-colors disabled:opacity-50"
-                >
-                  {q}
-                </button>
-              ))}
-            </CardContent>
-          </Card>
-
-          <Card className="lg:col-span-3 flex flex-col min-h-[540px]">
-            <CardHeader className="border-b border-border/60">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-sm flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-primary" />
-                    Grounded Business Intelligence Chat
+          <div className="lg:col-span-1 space-y-4">
+            <Card>
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm flex items-center gap-1.5">
+                    <History className="w-4 h-4 text-primary" />
+                    Conversations
                   </CardTitle>
-                  <CardDescription className="text-xs">
-                    Fact vs Suggestion separation • Validated two-step campaign confirmation
-                  </CardDescription>
-                </div>
-                {sessionId && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -488,19 +642,109 @@ export default function AIBusinessAssistantPage() {
                       setSessionId(null);
                       setTurns([]);
                     }}
+                    leftIcon={<Plus className="w-3.5 h-3.5" />}
                   >
-                    New Session
+                    New
                   </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-1.5 max-h-[240px] overflow-y-auto">
+                {sessionsBusy && sessions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">Loading history...</p>
+                ) : sessions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No saved conversations yet.</p>
+                ) : (
+                  sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className={`group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs border transition-colors ${
+                        sessionId === s.id
+                          ? "border-primary/50 bg-primary/10 text-foreground"
+                          : "border-transparent hover:bg-muted/60 text-muted-foreground"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openSession(s.id)}
+                        className="flex-1 text-left truncate font-medium"
+                        title={s.title}
+                      >
+                        {s.title}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteSession(s.id)}
+                        className="opacity-60 hover:opacity-100 text-destructive p-0.5"
+                        title="Delete conversation"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))
                 )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-sm">Analyst Prompts</CardTitle>
+                <CardDescription className="text-xs">
+                  Ask anything in natural language or click a starter query.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 max-h-[300px] overflow-y-auto">
+                {QUICK_PROMPTS.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => sendMessage(q)}
+                    className="w-full text-left p-2.5 rounded-xl border border-border bg-muted/30 hover:bg-muted text-xs leading-relaxed transition-colors disabled:opacity-50"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card className="lg:col-span-3 flex flex-col min-h-[600px]">
+            <CardHeader className="border-b border-border/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-primary" />
+                    AI Business Analyst
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Live Supabase analytics • Streaming Markdown insights • Follow-up memory
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  {turns.length > 0 && !sending && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (window.confirm("Clear this conversation view?")) {
+                          setSessionId(null);
+                          setTurns([]);
+                        }
+                      }}
+                    >
+                      Clear Chat
+                    </Button>
+                  )}
+                </div>
               </div>
             </CardHeader>
 
-            <CardContent className="flex-1 overflow-y-auto space-y-4 py-4 max-h-[520px]">
+            <CardContent className="flex-1 overflow-y-auto space-y-4 py-4 max-h-[540px]">
               {turns.length === 0 ? (
                 <EmptyState
                   icon={<Sparkles className="w-7 h-7 text-primary" />}
-                  title="Ask about revenue, collections, clients, stock, slots, or offers"
-                  description="Select a quick prompt on the left or type any business question below. Actual DB data, advisory suggestions, and data limitations are always labeled separately."
+                  title="Ask your AI Business Analyst anything about Salon360"
+                  description="Compare revenue month-over-month, find your top branch or stylist, inspect peak booking hours, or ask for actionable recommendations backed by live database records."
                 />
               ) : (
                 turns.map((turn, idx) => (
@@ -509,67 +753,75 @@ export default function AIBusinessAssistantPage() {
                     className={`flex ${turn.role === "user" ? "justify-end" : "justify-start"}`}
                   >
                     {turn.role === "user" ? (
-                      <div className="max-w-[82%] rounded-2xl px-4 py-2.5 bg-primary text-primary-foreground text-xs leading-relaxed">
+                      <div className="max-w-[82%] rounded-2xl px-4 py-2.5 bg-primary text-primary-foreground text-xs leading-relaxed shadow-sm">
                         {turn.content}
                       </div>
                     ) : (
-                      <div className="w-full max-w-[94%] rounded-2xl border border-border bg-muted/25 p-4 space-y-3 text-xs">
+                      <div className="w-full max-w-[95%] rounded-2xl border border-border bg-muted/20 p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {turn.llm_model && (
+                              <Badge variant="primary">{turn.llm_model}</Badge>
+                            )}
                             {(turn.tools_used || []).map((t, i) => (
                               <Badge key={`${t}-${i}`} variant="muted">
-                                tool: {t}
+                                {t}
                               </Badge>
                             ))}
                           </div>
-                          <Badge variant={turn.guardrail_passed ? "success" : "warning"}>
-                            {turn.guardrail_passed ? "Grounding Verified" : "Guardrail Filtered"}
-                          </Badge>
+                          <div className="flex items-center gap-1.5">
+                            {!turn.streaming && turn.content && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => copyTurn(turn.content, idx)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[11px] text-muted-foreground"
+                                  title="Copy response"
+                                >
+                                  {copiedIdx === idx ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-600" /> Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" /> Copy
+                                    </>
+                                  )}
+                                </button>
+                                {idx === turns.length - 1 && (
+                                  <button
+                                    type="button"
+                                    disabled={sending}
+                                    onClick={regenerateLast}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border bg-card hover:bg-muted text-[11px] text-muted-foreground disabled:opacity-50"
+                                    title="Regenerate response"
+                                  >
+                                    <RotateCcw className="w-3 h-3" /> Regenerate
+                                  </button>
+                                )}
+                              </>
+                            )}
+                            {turn.guardrail_passed !== undefined && !turn.streaming && (
+                              <Badge variant={turn.guardrail_passed ? "success" : "warning"}>
+                                {turn.guardrail_passed ? "Verified" : "Filtered"}
+                              </Badge>
+                            )}
+                          </div>
                         </div>
 
-                        {turn.actual_data_points && turn.actual_data_points.length > 0 && (
-                          <div className="space-y-1">
-                            <p className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Actual Database Data
-                            </p>
-                            <ul className="list-disc pl-5 space-y-1 text-foreground">
-                              {turn.actual_data_points.map((pt, i) => (
-                                <li key={i}>{pt}</li>
-                              ))}
-                            </ul>
+                        {turn.streaming && !turn.content ? (
+                          <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" />
+                            <span>{streamStatus || "Analyzing live Salon360 data..."}</span>
                           </div>
-                        )}
-
-                        {turn.suggestions && turn.suggestions.length > 0 && (
-                          <div className="space-y-1 pt-1">
-                            <p className="font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
-                              <Lightbulb className="w-3.5 h-3.5" /> Advisory Suggestions (Non-Factual)
-                            </p>
-                            <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
-                              {turn.suggestions.map((sg, i) => (
-                                <li key={i}>{sg}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {turn.data_limitations && turn.data_limitations.length > 0 && (
-                          <div className="space-y-1 pt-1">
-                            <p className="font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                              <ShieldAlert className="w-3.5 h-3.5" /> Data Limitations &amp; Scope
-                            </p>
-                            <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
-                              {turn.data_limitations.map((lim, i) => (
-                                <li key={i}>{lim}</li>
-                              ))}
-                            </ul>
-                          </div>
+                        ) : (
+                          <MarkdownRenderer content={turn.content} />
                         )}
 
                         {turn.pending_action && (
                           <div className="p-3.5 rounded-xl border border-primary/40 bg-card space-y-2">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-foreground">
+                              <span className="font-bold text-xs text-foreground">
                                 Campaign / Offer Confirmation Required
                               </span>
                               <Badge
@@ -644,6 +896,7 @@ export default function AIBusinessAssistantPage() {
                   </div>
                 ))
               )}
+              <div ref={chatBottomRef} />
             </CardContent>
 
             <div className="p-4 border-t border-border/60 flex items-center gap-2">
@@ -657,18 +910,29 @@ export default function AIBusinessAssistantPage() {
                     sendMessage();
                   }
                 }}
-                placeholder="Ask about revenue, collections, appointments, inventory, slots, or draft a validated offer..."
-                className="flex-1 px-3.5 py-2 rounded-xl border border-border bg-background text-xs"
+                placeholder="Ask any business question (e.g. Compare this month's revenue with last month)..."
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-border bg-background text-xs"
               />
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => sendMessage()}
-                disabled={sending || !inputText.trim()}
-                leftIcon={<Send className="w-3.5 h-3.5" />}
-              >
-                {sending ? "Thinking..." : "Ask AI"}
-              </Button>
+              {sending ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={stopGeneration}
+                  leftIcon={<Square className="w-3.5 h-3.5" />}
+                >
+                  Stop
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => sendMessage()}
+                  disabled={!inputText.trim()}
+                  leftIcon={<Send className="w-3.5 h-3.5" />}
+                >
+                  Analyze
+                </Button>
+              )}
             </div>
           </Card>
         </div>

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 
 import httpx
+from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.core.deps import get_current_user
@@ -33,6 +34,7 @@ from app.services.ai.owner_tools import (
     OwnerToolScope,
     execute_confirmed_campaign_action,
     execute_owner_tool,
+    get_owner_tool_schemas,
     redact_for_ai_log,
 )
 
@@ -487,3 +489,129 @@ async def test_briefing_schedule_validation_and_due_deduplication():
         )
         assert res_due.briefings_generated == 1
         assert res_due.skipped_already_sent == 0
+
+
+@pytest.mark.asyncio
+async def test_owner_llm_provider_supports_groq_and_openai_compat():
+    from app.services.ai.llm_provider import OpenAICompatibleLLMProvider
+    from app.services.ai.owner_assistant_service import get_owner_llm_provider
+
+    fake_settings = SimpleNamespace(
+        LLM_PROVIDER="groq",
+        LLM_API_KEY="gsk_test_key_123",
+        LLM_MODEL_OWNER="gpt-4o",
+        LLM_BASE_URL="",
+        LLM_TIMEOUT_SECONDS=20,
+    )
+    with patch("app.services.ai.owner_assistant_service.get_settings", return_value=fake_settings):
+        prov = get_owner_llm_provider()
+        assert isinstance(prov, OpenAICompatibleLLMProvider)
+        assert prov.base_url == "https://api.groq.com/openai/v1"
+        assert prov.model_name == "openai/gpt-oss-120b"
+
+
+@pytest.mark.asyncio
+async def test_new_analytics_tools_registered_and_strict_schema():
+    schemas = {s["function"]["name"]: s for s in get_owner_tool_schemas()}
+    for expected in (
+        "get_branch_performance",
+        "get_service_analytics",
+        "get_staff_performance",
+        "get_appointment_analytics",
+        "get_payment_analytics",
+        "compare_business_periods",
+    ):
+        assert expected in schemas
+        assert schemas[expected]["function"]["parameters"]["additionalProperties"] is False
+
+    org_id = uuid.uuid4()
+    owner = _user(org_id=org_id, role="owner")
+    scope = OwnerToolScope(
+        organization_id=org_id,
+        user=owner,
+        session_id=uuid.uuid4(),
+        is_org_wide=True,
+    )
+    db = _make_mock_db()
+    bad_range = await execute_owner_tool(
+        db=db,
+        scope=scope,
+        tool_name="compare_business_periods",
+        raw_arguments={
+            "current_from": "2026-12-15",
+            "current_to": "2026-12-01",
+            "previous_from": "2026-11-01",
+            "previous_to": "2026-11-15",
+        },
+    )
+    assert bad_range["ok"] is False
+    assert bad_range["code"] == "INVALID_RANGE"
+
+
+@pytest.mark.asyncio
+async def test_compare_business_periods_computes_real_deltas():
+    org_id = uuid.uuid4()
+    branch_id = uuid.uuid4()
+    owner = _user(org_id=org_id, role="owner")
+    scope = OwnerToolScope(
+        organization_id=org_id,
+        user=owner,
+        session_id=uuid.uuid4(),
+        branch_id=branch_id,
+        is_org_wide=True,
+    )
+    curr_mock = SimpleNamespace(
+        revenue=SimpleNamespace(
+            recognized_revenue=Decimal("12000.00"),
+            net_cash_collections=Decimal("11000.00"),
+            average_completed_ticket=Decimal("1500.00"),
+        ),
+        appointments=SimpleNamespace(completed_count=8, cancelled_count=1),
+    )
+    prev_mock = SimpleNamespace(
+        revenue=SimpleNamespace(
+            recognized_revenue=Decimal("10000.00"),
+            net_cash_collections=Decimal("9000.00"),
+            average_completed_ticket=Decimal("1250.00"),
+        ),
+        appointments=SimpleNamespace(completed_count=8, cancelled_count=2),
+    )
+    db = _make_mock_db()
+    with patch(
+        "app.services.ai.owner_tools.ReportingService.get_overview_report",
+        AsyncMock(side_effect=[curr_mock, prev_mock]),
+    ):
+        res = await execute_owner_tool(
+            db=db,
+            scope=scope,
+            tool_name="compare_business_periods",
+            raw_arguments={
+                "current_from": "2026-12-01",
+                "current_to": "2026-12-15",
+                "previous_from": "2026-11-01",
+                "previous_to": "2026-11-15",
+            },
+        )
+        assert res["ok"] is True
+        assert res["revenue_delta"] == "2000.00"
+        assert res["revenue_growth_pct"] == 20.0
+        assert res["completed_appointments_delta"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cross_owner_session_access_and_delete_rejected():
+    org_id = uuid.uuid4()
+    other_owner = _user(org_id=org_id, role="owner")
+    db = _make_mock_db()
+    db.execute.return_value = _scalar_res(None)
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: other_owner
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r1 = await client.get(f"/api/v1/ai/assistant/sessions/{uuid.uuid4()}")
+            assert r1.status_code == 404
+            r2 = await client.delete(f"/api/v1/ai/assistant/sessions/{uuid.uuid4()}")
+            assert r2.status_code == 404
+    finally:
+        app.dependency_overrides.clear()

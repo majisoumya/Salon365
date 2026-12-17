@@ -1,10 +1,13 @@
 """AI Receptionist Turn, Tool Audit Logs, Knowledge Articles & Human Takeover Endpoints."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 from typing import List, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -318,6 +321,37 @@ async def owner_assistant_chat(
     return await OwnerAssistantService.handle_chat(db=db, user=user, req=data)
 
 
+@ai_router.post("/ai/assistant/chat/stream")
+async def owner_assistant_chat_stream(
+    data: OwnerAssistantChatRequest,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Streams an AI Business Assistant turn as Server-Sent Events (status, chunk, done, error)."""
+
+    async def _event_stream():
+        try:
+            yield f"event: status\ndata: {json.dumps({'stage': 'analyzing', 'message': 'Querying live Salon360 analytics...'})}\n\n"
+            result = await OwnerAssistantService.handle_chat(db=db, user=user, req=data)
+            text = result.reply_text or ""
+            # Stream in smooth chunks after grounding verification completes
+            chunk_size = 24
+            for idx in range(0, len(text), chunk_size):
+                piece = text[idx : idx + chunk_size]
+                yield f"event: chunk\ndata: {json.dumps({'delta': piece})}\n\n"
+                await asyncio.sleep(0.01)
+            yield f"event: done\ndata: {json.dumps(result.model_dump(mode='json'))}\n\n"
+        except Exception as exc:
+            err_msg = str(exc)[:220]
+            yield f"event: error\ndata: {json.dumps({'message': err_msg})}\n\n"
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @ai_router.get(
     "/ai/assistant/sessions",
     response_model=List[OwnerAssistantSessionResponse],
@@ -362,6 +396,29 @@ async def get_owner_assistant_session(
     if not row:
         raise NotFoundError(f"Assistant session '{session_id}' not found.")
     return OwnerAssistantSessionResponse.model_validate(row)
+
+
+@ai_router.delete("/ai/assistant/sessions/{session_id}")
+async def delete_owner_assistant_session(
+    session_id: uuid.UUID,
+    user: UserSummary = Depends(require_owner_assistant_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Deletes a specific AI Business Assistant conversation owned by the caller."""
+    row = (
+        await db.execute(
+            select(OwnerAssistantSession).where(
+                OwnerAssistantSession.id == session_id,
+                OwnerAssistantSession.organization_id == user.organization_id,
+                OwnerAssistantSession.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not row:
+        raise NotFoundError(f"Assistant session '{session_id}' not found.")
+    await db.delete(row)
+    await db.commit()
+    return {"deleted": True, "session_id": str(session_id)}
 
 
 @ai_router.post(

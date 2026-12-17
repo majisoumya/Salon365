@@ -93,6 +93,7 @@ def sync_durable_conversation_state(
 def build_interactive_buttons(
     state: Dict[str, Any],
     escalated: bool,
+    current_tool_outputs: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[List[InteractiveButton]]:
     """Builds WhatsApp interactive reply buttons (max 3, <=20 chars) for confirmations or slot picks."""
     if escalated:
@@ -108,9 +109,11 @@ def build_interactive_buttons(
                 InteractiveButton(id="talk_staff", title="Talk to Staff"),
             ]
 
-    # When slots were fetched on this turn (and no confirmation is pending), offer top 3 slots as buttons.
-    facts = state.get("last_tool_facts") or {}
-    outputs = facts.get("outputs") if isinstance(facts, dict) else None
+    # Only offer slot quick-reply buttons when get_available_slots ran on this turn.
+    outputs = current_tool_outputs
+    if outputs is None:
+        facts = state.get("last_tool_facts") or {}
+        outputs = facts.get("outputs") if isinstance(facts, dict) else None
     if isinstance(outputs, list):
         for out in reversed(outputs):
             if isinstance(out, dict) and out.get("tool") == "get_available_slots" and out.get("ok"):

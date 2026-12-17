@@ -913,7 +913,11 @@ class ReceptionistService:
         # 6. Optional WhatsApp Outbound Dispatch (interactive buttons when awaiting confirmation)
         outbound_wa_id: Optional[str] = None
         if send_whatsapp_reply and reply_text and turn_status != "paused_human":
-            interactive_buttons = build_interactive_buttons(updated_state, escalated=escalated)
+            interactive_buttons = build_interactive_buttons(
+                updated_state,
+                escalated=escalated,
+                current_tool_outputs=final_state.get("tool_outputs") or [],
+            )
             wa_msg = await WhatsAppService.send_message(
                 db=db,
                 organization_id=organization_id,

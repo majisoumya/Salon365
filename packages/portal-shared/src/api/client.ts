@@ -212,6 +212,10 @@ const PORTAL_CACHE_EXCLUDED_GET = [
   "/health",
   "/pricing/quote",
   "/cancellations/evaluate",
+  "/availability",
+  "/slots",
+  "/wallets",
+  "/payments/verify",
 ];
 
 const PORTAL_NON_MUTATING_POST = [

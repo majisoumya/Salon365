@@ -33,6 +33,9 @@ const EXCLUDED_GET_FRAGMENTS = [
   "/ai/assistant/chat",
   "/pricing/quote",
   "/cancellations/evaluate",
+  "/availability",
+  "/slots",
+  "/wallets",
 ];
 
 const NON_MUTATING_POST_FRAGMENTS = [

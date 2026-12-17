@@ -74,6 +74,12 @@ class Settings(BaseSettings):
 
     # Redis & Workers
     REDIS_URL: str = Field(default="redis://localhost:6379/0")
+    UPSTASH_REDIS_REST_URL: str = Field(default="")
+    UPSTASH_REDIS_REST_TOKEN: str = Field(default="")
+    KV_REST_API_URL: str = Field(default="")
+    KV_REST_API_TOKEN: str = Field(default="")
+    CACHE_ENABLED: bool = Field(default=True)
+    CACHE_KEY_PREFIX: str = Field(default="salon360:v1")
     CELERY_BROKER_URL: str = Field(default="redis://localhost:6379/1")
     CELERY_RESULT_BACKEND: str = Field(default="redis://localhost:6379/2")
 

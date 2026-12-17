@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, status
 from fastapi.responses import JSONResponse
 
+from app.core.cache import get_cache_metrics, upstash_cache
 from app.core.config import get_settings
 from app.db.session import check_db_connection
 from app.schemas.health import HealthResponse, ReadinessResponse
@@ -40,7 +41,7 @@ async def readiness_check() -> JSONResponse:
     checks = {
         "api": "ok",
         "database": "connected" if db_healthy else "unreachable",
-        "redis": "configured",
+        "redis": "upstash_rest" if upstash_cache.is_enabled() else "l1_memory_fallback",
     }
 
     # In dev/test without running DB service, we report status honestly
@@ -55,3 +56,12 @@ async def readiness_check() -> JSONResponse:
             timestamp=datetime.now(timezone.utc),
         ).model_dump(mode="json"),
     )
+
+
+@router.get(
+    "/health/cache",
+    summary="Cache hit/miss metrics",
+    description="Returns non-sensitive L1 + Upstash Redis cache hit/miss and error metrics.",
+)
+async def cache_health() -> dict:
+    return get_cache_metrics()

@@ -3,7 +3,7 @@
 import uuid
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import cached_fetch, user_scope_key
@@ -439,9 +439,11 @@ async def clone_branch_settings(
     summary="Public list of active salon branches",
 )
 async def list_public_branches(
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     """Returns active branches for public customer browsing and booking (TTL cached)."""
+    response.headers["Cache-Control"] = "public, s-maxage=60, stale-while-revalidate=300"
     from sqlalchemy import select
     from sqlalchemy.orm import joinedload
     from app.core.cache import cached_fetch
@@ -466,4 +468,4 @@ async def list_public_branches(
         branches = res.unique().scalars().all()
         return [_branch_to_read(b) for b in branches]
 
-    return await cached_fetch(db, "public:branches", 60.0, _load)
+    return await cached_fetch(db, "public:branches", 300.0, _load)

@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 from app.api.v1.health import router as root_health_router
 from app.api.v1.router import api_v1_router
 from app.mcp.server import mcp_router
+from app.core.cache import get_request_cache_status, reset_request_cache_status
 from app.core.config import get_settings
 from app.core.errors import AppException, app_exception_handler, generic_exception_handler
 from app.core.logging import setup_logging
@@ -41,6 +42,7 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         header_name = settings.REQUEST_ID_HEADER
         request_id = request.headers.get(header_name, str(uuid.uuid4()))
         request.state.request_id = request_id
+        reset_request_cache_status()
 
         start_time = time.time()
         try:
@@ -62,6 +64,16 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
 
         response.headers[header_name] = request_id
         response.headers["X-Response-Time"] = f"{process_time:.4f}s"
+        response.headers["X-Cache"] = get_request_cache_status()
+        if process_time > 1.5:
+            logger.warning(
+                "Slow request %s %s took %.3fs (cache=%s, request_id=%s)",
+                request.method,
+                request.url.path,
+                process_time,
+                get_request_cache_status(),
+                request_id,
+            )
         perm_ver = getattr(request.state, "permission_version", None)
         if perm_ver:
             response.headers["X-Permission-Version"] = str(perm_ver)

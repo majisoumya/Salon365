@@ -17,6 +17,7 @@ Security & Grounding Guarantees:
 
 import asyncio
 import base64
+import re
 from datetime import date as dt_date, datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -476,25 +477,50 @@ async def _tool_get_services(
     q_lower = args.query.strip().lower() if args.query else None
     cat_lower = args.category.strip().lower() if args.category else None
 
+    def _serialize_service(item: Any) -> Dict[str, Any]:
+        return {
+            "service_id": str(item.service_id),
+            "name": item.service_name,
+            "category": item.category_name,
+            "duration_min": item.duration_min,
+            "base_price": str(item.base_price),
+            "advance_type": item.advance_type,
+            "advance_value": str(item.advance_value),
+        }
+
+    # Support natural-language tokens like "haircut" matching "Hair Styling & Cuts" / "Cut & Blowout"
+    q_tokens = [tok for tok in re.split(r"[\s,&/-]+", q_lower) if len(tok) >= 3] if q_lower else []
+    expanded_tokens = set(q_tokens)
+    for tok in q_tokens:
+        if tok == "haircut":
+            expanded_tokens.update(["hair", "cut"])
+        elif tok == "facial":
+            expanded_tokens.update(["facial", "skin"])
+        elif tok == "color":
+            expanded_tokens.update(["color", "balayage", "gloss"])
+
     filtered = []
     for item in items:
         if cat_lower and (item.category_name or "").lower() != cat_lower:
             continue
-        if q_lower and q_lower not in item.service_name.lower() and q_lower not in (item.category_name or "").lower():
+        haystack = f"{item.service_name} {item.category_name or ''}".lower()
+        if q_lower and q_lower not in haystack and not any(t in haystack for t in expanded_tokens):
             continue
-        filtered.append(
-            {
-                "service_id": str(item.service_id),
-                "name": item.service_name,
-                "category": item.category_name,
-                "duration_min": item.duration_min,
-                "base_price": str(item.base_price),
-                "advance_type": item.advance_type,
-                "advance_value": str(item.advance_value),
-            }
-        )
+        filtered.append(_serialize_service(item))
 
-    return {"ok": True, "services": filtered[:12], "total_matching": len(filtered)}
+    # If the customer's search term didn't match a specific service name, return all active
+    # branch services so the receptionist can present real options instead of seeing an empty list.
+    fallback_all = False
+    if not filtered and items and (q_lower or cat_lower):
+        filtered = [_serialize_service(item) for item in items]
+        fallback_all = True
+
+    return {
+        "ok": True,
+        "services": filtered[:12],
+        "total_matching": len(filtered),
+        "fallback_all_services": fallback_all,
+    }
 
 
 async def _tool_get_service_price(
